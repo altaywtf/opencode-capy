@@ -1,28 +1,40 @@
 {
   "name": "opencode-capy",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "private": true,
   "description": "Capy threads as OpenCode sessions",
-  "type": "module",
-  "exports": {
-    ".": "./src/index.ts",
-    "./gui-experimental": "./gui/plugin.toml"
-  },
   "files": [
     "src",
     "gui",
     "assets"
   ],
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
   "scripts": {
-    "check": "tsc -p tsconfig.json",
-    "test": "zsh test/run.sh e2e"
+    "typecheck": "tsc -p tsconfig.json && tsc -p gui/tsconfig.json",
+    "lint": "oxlint --deny-warnings && oxfmt --check .",
+    "fix": "oxlint --fix && oxfmt .",
+    "test": "node --test --test-timeout=60000 --test-force-exit \"test/*.test.ts\"",
+    "test:live": "node --test --test-timeout=120000 --test-force-exit test/live/live.test.ts",
+    "look": "node test/look.ts",
+    "verify": "pnpm typecheck && pnpm lint && pnpm test",
+    "install:app": "node scripts/install.ts"
   },
   "dependencies": {
     "@opencode/plugin": "2.6.7"
   },
   "devDependencies": {
+    "@ai-sdk/provider": "3.0.19",
+    "@opencode/cli": "2.6.7",
     "@types/node": "^24.0.0",
-    "typescript": "^5.9.0",
-    "@ai-sdk/provider": "3.0.19"
-  }
+    "@uinaf/oxlint-config": "^1.0.6",
+    "oxfmt": "^0.84.0",
+    "oxlint": "^1.99.0",
+    "tsrs": "^7.1.0",
+    "typescript": "^5.9.0"
+  },
+  "packageManager": "pnpm@12.30.1"
 }

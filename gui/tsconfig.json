@@ -1,1 +1,4 @@
-{ "extends": "@opencode/plugin/gui-experimental/tsconfig.json", "compilerOptions": { "preserveSymlinks": true }, "include": ["*.ts", "../node_modules/@opencode/plugin/gui-experimental/opencode.d.ts", "../node_modules/@opencode/plugin/gui-experimental/types/*.d.ts"] }
+{
+  "extends": "@opencode/plugin/gui-experimental/tsconfig.json",
+  "include": ["*.ts"]
+}

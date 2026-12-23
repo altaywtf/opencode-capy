@@ -1,0 +1,235 @@
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { createWriteStream, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
+import { createServer, type AddressInfo } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
+import { createSync, type OpenTab, type Settings, type Shown } from "../../gui/sync.ts"
+
+const ROOT = join(import.meta.dirname, "../..")
+const PASSWORD = "test"
+
+export type Message = {
+  type: string
+  text?: string
+  error?: { message: string }
+  content?: Array<{
+    type: string
+    name?: string
+    text?: string
+    state?: { status: string; input: Record<string, string>; metadata?: { sessionID?: string; status?: string } }
+  }>
+}
+
+export type Session = {
+  id: string
+  title: string
+  parentID?: string
+  location: { directory: string }
+  model?: { id: string; variant?: string }
+}
+
+export async function eventually<T>(
+  what: string,
+  read: () => Promise<T | undefined | false>,
+  seconds = 20,
+): Promise<T> {
+  const deadline = Date.now() + seconds * 1000
+
+  while (Date.now() < deadline) {
+    const value = await read()
+
+    if (value) {
+      return value
+    }
+    await sleep(50)
+  }
+
+  throw new Error(`Timed out waiting for ${what}`)
+}
+
+const freePort = async () => {
+  const probe = createServer()
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve))
+  const { port } = probe.address() as AddressInfo
+  await new Promise((resolve) => probe.close(resolve))
+
+  return port
+}
+
+export async function startOpenCode(capyURL: string) {
+  const home = mkdtempSync(join(tmpdir(), "opencode-capy-"))
+
+  for (const folder of ["home", "config/opencode/plugins", "data", "state", "cache", "work"]) {
+    mkdirSync(join(home, folder), { recursive: true })
+  }
+  symlinkSync(ROOT, join(home, "config/opencode/plugins/opencode-capy"))
+
+  const env = {
+    PATH: process.env.PATH,
+    HOME: join(home, "home"),
+    XDG_CONFIG_HOME: join(home, "config"),
+    XDG_DATA_HOME: join(home, "data"),
+    XDG_STATE_HOME: join(home, "state"),
+    XDG_CACHE_HOME: join(home, "cache"),
+    TMPDIR: join(home, "state"),
+    OPENCODE_SERVER_PASSWORD: PASSWORD,
+    CAPY_BASE_URL: capyURL,
+  }
+
+  const port = await freePort()
+  const log = createWriteStream(join(home, "server.log"))
+
+  const server = spawn(
+    join(ROOT, "node_modules/.bin/opencode"),
+    ["serve", "--hostname", "127.0.0.1", "--port", String(port)],
+    {
+      cwd: join(home, "work"),
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  )
+
+  server.stdout.pipe(log)
+  server.stderr.pipe(log)
+  const base = `http://127.0.0.1:${port}`
+
+  const api = async (method: string, path: string, body?: unknown) => {
+    const response = await fetch(`${base}${path}`, {
+      method,
+      headers: {
+        authorization: `Basic ${Buffer.from(`opencode:${PASSWORD}`).toString("base64")}`,
+        "content-type": "application/json",
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+
+    const text = await response.text()
+
+    if (!response.ok) {
+      throw new Error(`${method} ${path} answered ${response.status}: ${text.slice(0, 300)}`)
+    }
+    return text ? JSON.parse(text) : undefined
+  }
+
+  const stop = async () => {
+    if (server.exitCode === null) {
+      server.kill()
+      await once(server, "exit")
+    }
+
+    if (process.env.KEEP_LOGS && !process.env.CAPY_API_KEY) {
+      console.log(`logs: ${home}`)
+    } else {
+      rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+    }
+  }
+
+  try {
+    await eventually("the plugin to load", () => api("GET", "/api/integration/capy").catch(() => undefined), 60)
+  } catch (cause) {
+    await stop()
+    throw cause
+  }
+
+  const session = async (id: string): Promise<Session> => (await api("GET", `/api/session/${id}`)).data
+
+  const messages = async (id: string): Promise<Array<Message>> =>
+    (await api("GET", `/api/session/${id}/message?limit=200`)).data.reverse()
+
+  return {
+    api,
+    base,
+    env,
+    home,
+    session,
+    messages,
+    stop,
+    connect: (key: string, label?: string) =>
+      api("POST", "/api/integration/capy/connect/key", { key, ...(label ? { label } : {}) }),
+    group: async (id: string) => (await session(id)).location.directory.split("/").at(-1),
+    idle: (id: string) => api("POST", `/api/experimental/session/${id}/wait`),
+    prompt: (id: string, text: string) => api("POST", `/api/session/${id}/prompt`, { text }),
+    links: async (id: string) =>
+      (await messages(id)).flatMap((message) =>
+        (message.content ?? []).flatMap(({ name, state }) =>
+          name === "subagent" && state
+            ? [
+                {
+                  to: state.metadata?.sessionID ?? state.input.sessionID,
+                  kind: state.input.agent,
+                  title: state.input.description,
+                },
+              ]
+            : [],
+        ),
+      ),
+  }
+}
+
+export type OpenCode = Awaited<ReturnType<typeof startOpenCode>>
+
+export function openDesktop(opencode: OpenCode) {
+  let shown: Shown = {}
+  let tabs: Array<OpenTab> = []
+  let settings: Settings = { groupBy: "project" }
+  const requests: Array<string> = []
+
+  const run = createSync({
+    async call(method, input) {
+      const { output } = await opencode.api("POST", `/api/rpc/capy/${method}`, { input })
+
+      if (output.error) {
+        throw new Error(output.error)
+      }
+      return output
+    },
+    async request(method, path, body) {
+      requests.push(`${method} ${path}`)
+      await opencode.api(method, path, body)
+    },
+    tabs: () => tabs,
+    openTab(sessionID, focus) {
+      const known = tabs.some((tab) => tab.sessionID === sessionID)
+
+      if (!known) {
+        tabs = [...tabs, { sessionID, active: false }]
+      }
+      if (focus) {
+        tabs = tabs.map((tab) => ({ ...tab, active: tab.sessionID === sessionID }))
+      }
+    },
+    shown: {
+      get: () => shown,
+      set(value) {
+        shown = value
+      },
+    },
+    settings: () => settings,
+  })
+
+  return {
+    requests,
+    tabs: () => tabs.map((tab) => tab.sessionID),
+    view(sessionID: string) {
+      tabs = [
+        ...tabs.filter((tab) => tab.sessionID !== sessionID).map((tab) => ({ ...tab, active: false })),
+        { sessionID, active: true },
+      ]
+    },
+    groupBy(groupBy: Settings["groupBy"]) {
+      settings = { ...settings, groupBy }
+    },
+    closeAll() {
+      tabs = []
+    },
+    async sync() {
+      const steps = await run()
+
+      return steps.flatMap((step) =>
+        step.action === "none" ? [] : [`${step.id.replace("jam_01", "")} ${step.action}`],
+      )
+    },
+  }
+}

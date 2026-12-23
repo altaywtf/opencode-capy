@@ -6,6 +6,7 @@ const idInput = {
   required: ["id"],
   additionalProperties: false,
 } as const
+
 const anyObject = { type: "object" } as const
 
 export const CapyRpc = Rpc.define({
@@ -14,7 +15,11 @@ export const CapyRpc = Rpc.define({
     sync: {
       input: {
         type: "object",
-        properties: { open: { type: "array", items: { type: "string" } }, active: { type: "string" }, groupBy: { type: "string", enum: ["project", "captain"] } },
+        properties: {
+          open: { type: "array", items: { type: "string" } },
+          active: { type: "string" },
+          groupBy: { type: "string", enum: ["project", "captain"] },
+        },
         required: ["open"],
         additionalProperties: false,
       },

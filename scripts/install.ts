@@ -1,0 +1,40 @@
+import { execFileSync } from "node:child_process"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs"
+import { homedir } from "node:os"
+import { dirname, join } from "node:path"
+
+const root = join(import.meta.dirname, "..")
+const config = process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config")
+const target = join(config, "opencode/plugins/opencode-capy")
+const SHIPPED = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "src", "gui", "assets"]
+
+const run = (command: string, args: Array<string>, cwd = root) =>
+  execFileSync(command, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] })
+
+if (run("git", ["status", "--porcelain"]).trim()) {
+  throw new Error("Commit your changes first. Only committed files are installed.")
+}
+if (run("opencode", ["api", "get", "/api/session/active"]).includes("ses_jam_")) {
+  throw new Error("A Capy session is running. Install again when it finishes.")
+}
+
+const staging = mkdtempSync(join(config, ".opencode-capy-"))
+const previous = `${staging}-previous`
+
+try {
+  run("git", ["archive", "--output", join(staging, "plugin.tar"), "HEAD", ...SHIPPED])
+  run("tar", ["-xf", "plugin.tar"], staging)
+  rmSync(join(staging, "plugin.tar"))
+  run("pnpm", ["install", "--prod", "--frozen-lockfile", "--ignore-scripts"], staging)
+  mkdirSync(dirname(target), { recursive: true })
+
+  if (existsSync(target) || lstatSync(target, { throwIfNoEntry: false })) {
+    renameSync(target, previous)
+  }
+  renameSync(staging, target)
+} finally {
+  rmSync(staging, { recursive: true, force: true })
+  rmSync(previous, { recursive: true, force: true })
+}
+
+console.log(`Installed ${run("git", ["rev-parse", "--short", "HEAD"]).trim()} in ${target}`)
