@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { cpSync, createWriteStream, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
+import { cpSync, createWriteStream, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { createServer, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -169,6 +169,19 @@ export async function startOpenCode(capyURL: string, { editable = false } = {}) 
     session,
     messages,
     stop,
+    addPlugin(id: string, setup: string) {
+      const directory = join(home, "config/opencode/plugins", id)
+      mkdirSync(directory)
+      symlinkSync(join(ROOT, "node_modules"), join(directory, "node_modules"))
+      writeFileSync(
+        join(directory, "package.json"),
+        JSON.stringify({ name: id, type: "module", exports: "./index.ts" }),
+      )
+      writeFileSync(
+        join(directory, "index.ts"),
+        `import { Plugin } from "@opencode/plugin"\nexport default Plugin.define({ id: "${id}", async setup(ctx) { ${setup} } })\n`,
+      )
+    },
     async restart() {
       await quit()
       server = launch()

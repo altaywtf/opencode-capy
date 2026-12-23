@@ -44,6 +44,8 @@ Open **Settings → Capy** to choose:
 - Threads sync only while the desktop app is open.
 - Subagents are read-only.
 - You can't send attachments.
+- Capy's API doesn't list a thread's skills or MCP servers, so OpenCode can't show them. Yours are hidden in Capy folders,
+  because Capy can't use them. To use a Capy skill, write its name with a `$`, like `$deploy`.
 - A new thread uses your Capy defaults for its machine and who can see it.
 - When threads are grouped by captain, a session you start in a captain's group joins that captain's crew.
 - Forked sessions can't write to Capy.

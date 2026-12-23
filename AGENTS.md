@@ -16,6 +16,8 @@ An OpenCode plugin that mirrors Capy threads as native sessions. [README](README
 
 - Only a prompt a person typed may post to Capy, from a thread's own session or a new session in a Capy folder. Forks,
   subagents, synced messages and retries never post.
+- Send only the text a person typed. OpenCode adds the contents of local skills and files to a prompt, and those may be
+  private.
 - A first message starts one thread, however often it's retried. `requestId` is the message's id.
 - A message goes only to the organization its thread came from. If that key is gone, fail; never try another one.
 - Restore only the sessions the settings archived. Leave the ones a person archived alone.

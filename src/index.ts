@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { basename, dirname } from "node:path"
 import { Model, Plugin, Provider } from "@opencode/plugin"
+import { hideLocalTools } from "./hide.ts"
 import { canStart, capyOf, createMirror, LIBRARY, sourceOf, type View } from "./mirror.ts"
 import { INTEGRATION, PROVIDER } from "./orgs.ts"
 import { type Outgoing, runTurn, type Turn } from "./provider.ts"
@@ -22,6 +23,10 @@ const idOf = (input: unknown) => {
   }
   return id
 }
+
+type Typed = Map<string, { text: string; files?: ReadonlyArray<unknown> }>
+
+const NOTHING_TYPED: { typed: Typed; failed: Set<string> } = { typed: new Map(), failed: new Set() }
 
 const viewOf = (input: unknown): View => {
   const { open, hidden, ...view } = input as Omit<View, "open" | "hidden"> & {
@@ -47,6 +52,7 @@ export default Plugin.define({
     const mirror = createMirror(ctx)
 
     if (basename(dirname(ctx.location.directory)) === basename(LIBRARY)) {
+      await hideLocalTools(ctx)
       const items = await mirror.modelsFor(basename(ctx.location.directory))
 
       await ctx.provider.transform((editor) => {
@@ -78,12 +84,14 @@ export default Plugin.define({
       })
     }
 
-    const failedIn = async (sessionID: string) => {
+    const typedIn = async (sessionID: string) => {
+      const typed: Typed = new Map()
       const failed = new Set<string>()
       let asked: Array<string> = []
 
       for (const message of await ctx.session.context({ sessionID })) {
         if (message.type === "user") {
+          typed.set(message.id, message)
           asked.push(message.id)
         }
         if (message.type === "assistant" || message.type === "idle") {
@@ -94,7 +102,7 @@ export default Plugin.define({
         }
       }
 
-      return failed
+      return { typed, failed }
     }
 
     const language = (modelId: string) =>
@@ -138,19 +146,22 @@ export default Plugin.define({
         const unsent = event.messages.slice(lastReply + 1).filter((message) => message.role === "user")
         const follow = unsent.map((message) => capyOf(message.metadata).follow).find(Boolean)
 
-        const typed = unsent.filter((message) => capyOf(message.metadata).clientKey)
-        const failed = typed.length ? await failedIn(event.sessionID) : new Set<string>()
-        const fresh = typed.filter((message) => !failed.has(capyOf(message.metadata).clientKey ?? ""))
-        const sending = fresh.length || follow ? fresh : typed.slice(-1)
+        const keys = unsent.flatMap((message) => capyOf(message.metadata).clientKey ?? [])
+        const { typed, failed } = keys.length ? await typedIn(event.sessionID) : NOTHING_TYPED
+        const fresh = keys.filter((key) => !failed.has(key))
+        const sending = fresh.length || follow ? fresh : keys.slice(-1)
 
-        if (sending.some((message) => message.content.some((part) => part.type !== "text"))) {
-          throw new Error("Attachments don't reach Capy yet. Send text only.")
-        }
+        const messages = sending.map((clientKey): Outgoing => {
+          const message = typed.get(clientKey)
 
-        const messages = sending.map((message): Outgoing => ({
-          clientKey: capyOf(message.metadata).clientKey ?? "",
-          text: message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
-        }))
+          if (!message) {
+            throw new Error("Your message was not sent. OpenCode lost its text, so type it again.")
+          }
+          if (message.files?.length) {
+            throw new Error("Attachments don't reach Capy yet. Send text only.")
+          }
+          return { clientKey, text: message.text }
+        })
 
         if (!messages.length && !follow && source?.kind === "subagent") {
           throw new Error("Capy subagents are read-only. Write to the main thread instead.")
