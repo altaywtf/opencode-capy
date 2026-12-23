@@ -36,7 +36,6 @@ pnpm look picture.png            # screenshot the real app offscreen with fake t
 pnpm test:live                   # read-only checks against real Capy
 ```
 
-`pnpm test:live` needs `CAPY_API_KEY`. Supply it only to that command, for example
-`fnox -c ~/.config/fnox/opencode-capy.toml exec -- pnpm test:live`.
+`pnpm test:live` needs a `CAPY_API_KEY` environment variable. It never writes to Capy.
 
 See [AGENTS.md](AGENTS.md) for how the pieces fit and what must not break.
