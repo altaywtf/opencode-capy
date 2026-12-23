@@ -60,3 +60,4 @@ for (let attempt = 0; !started(); attempt++) {
 }
 
 console.log(`Installed ${run("git", ["rev-parse", "--short", "HEAD"]).trim()} in ${target}`)
+console.log("If OpenCode asks to enable the Capy plugin, choose Enable. Threads don't sync until you do.")

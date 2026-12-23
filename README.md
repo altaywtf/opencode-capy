@@ -17,7 +17,9 @@ pnpm install --frozen-lockfile
 pnpm install:app
 ```
 
-In OpenCode, run `/connect`, choose **Capy** and paste the key. Threads appear within 30 seconds. To sync now, run
+OpenCode asks to enable the plugin, and asks again after an update that changes its desktop code. Choose **Enable**.
+
+Then run `/connect`, choose **Capy** and paste the key. Threads appear within 30 seconds. To sync now, run
 **Capy: Sync threads** from the command palette.
 
 ## Organizations
