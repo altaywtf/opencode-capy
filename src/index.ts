@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { basename, dirname } from "node:path"
 import { Model, Plugin, Provider } from "@opencode/plugin"
 import { capyOf, createMirror, LIBRARY, sourceOf, type View } from "./mirror.ts"
@@ -57,6 +58,7 @@ export default Plugin.define({
             name: "Capy",
             activation: "auto",
             package: "aisdk:capy",
+            settings: { loaded: randomUUID() },
           },
           models: items.map(({ id, name, reasoningModes = [] }) => {
             const base = Model.Info.default(PROVIDER, Model.ID.make(id))

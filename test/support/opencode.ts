@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
-import { createWriteStream, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
+import { cpSync, createWriteStream, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { createServer, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -59,13 +59,25 @@ const freePort = async () => {
   return port
 }
 
-export async function startOpenCode(capyURL: string) {
+function install(target: string, editable: boolean) {
+  if (!editable) {
+    symlinkSync(ROOT, target)
+    return
+  }
+  for (const part of ["package.json", "src", "gui", "assets"]) {
+    cpSync(join(ROOT, part), join(target, part), { recursive: true })
+  }
+  symlinkSync(join(ROOT, "node_modules"), join(target, "node_modules"))
+}
+
+export async function startOpenCode(capyURL: string, { editable = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), "opencode-capy-"))
 
   for (const folder of ["home", "config/opencode/plugins", "data", "state", "cache", "work"]) {
     mkdirSync(join(home, folder), { recursive: true })
   }
-  symlinkSync(ROOT, join(home, "config/opencode/plugins/opencode-capy"))
+  const plugin = join(home, "config/opencode/plugins/opencode-capy")
+  install(plugin, editable)
 
   const env = {
     PATH: process.env.PATH,
@@ -144,6 +156,7 @@ export async function startOpenCode(capyURL: string) {
     base,
     env,
     home,
+    plugin,
     session,
     messages,
     stop,

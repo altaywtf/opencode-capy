@@ -30,6 +30,8 @@ Check these first when an OpenCode update breaks something. Pin `@opencode/cli` 
 
 - `POST /api/experimental/session/import`, its `export` counterpart and the experimental GUI plugin API.
 - An `APICallError` with a status code. Without one, OpenCode retries every failed send about ten times.
+- OpenCode keeps a model object for as long as its server runs, even when the plugin reloads. `settings.loaded` makes every
+  load a new model; without it, an update keeps sending through the old code.
 - The `codemodeAgent` metadata, which stops finished subagents from waking their parent.
 - Provider `sourceConnection` hides models unless that connection is the active one, so it stays unset. Setting it would
   break every organization but one.
