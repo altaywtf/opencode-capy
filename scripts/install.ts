@@ -2,10 +2,11 @@ import { execFileSync } from "node:child_process"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 
 const root = join(import.meta.dirname, "..")
 const config = process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config")
-const target = join(config, "opencode/plugins/opencode-capy")
+const target = join(config, "opencode/plugins/capy")
 const SHIPPED = ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "src", "gui", "assets"]
 
 const run = (command: string, args: Array<string>, cwd = root) =>
@@ -16,6 +17,18 @@ if (run("git", ["status", "--porcelain"]).trim()) {
 }
 if (run("opencode", ["api", "get", "/api/session/active"]).includes("ses_jam_")) {
   throw new Error("A Capy session is running. Install again when it finishes.")
+}
+
+const started = () => {
+  try {
+    const { data } = JSON.parse(run("opencode", ["api", "get", "/api/plugin"]))
+    return data.some(
+      (plugin: { source?: { path?: string }; state: { status: string } }) =>
+        plugin.source?.path === target && plugin.state.status === "active",
+    )
+  } catch {
+    return false
+  }
 }
 
 const staging = mkdtempSync(join(config, ".opencode-capy-"))
@@ -35,6 +48,15 @@ try {
 } finally {
   rmSync(staging, { recursive: true, force: true })
   rmSync(previous, { recursive: true, force: true })
+}
+
+await sleep(2000)
+
+for (let attempt = 0; !started(); attempt++) {
+  if (attempt === 10) {
+    throw new Error(`OpenCode did not load ${target}. Restart OpenCode, then check Settings › Plugins.`)
+  }
+  await sleep(1000)
 }
 
 console.log(`Installed ${run("git", ["rev-parse", "--short", "HEAD"]).trim()} in ${target}`)
