@@ -36,6 +36,8 @@ export type Catalog = { items: Array<CapyModel>; default: { modelId: string } }
 
 export type Choice = { modelId: string; reasoningMode?: string }
 
+export type NewThread = { requestId: string; message: string; model: Choice; projectId?: string; captainId?: string }
+
 export type Entry = {
   id: string
   source: "user" | "assistant" | "tool"
@@ -72,6 +74,13 @@ export class CapyError extends Error {
 }
 
 export type Client = ReturnType<typeof createClient>
+
+function notSent(cause: unknown): never {
+  if (cause instanceof CapyError && cause.status < 500) {
+    cause.message = `Your message was not sent. ${cause.message}`
+  }
+  throw cause
+}
 
 const pathOf = (source: Source) => `/${source.kind}s/${source.id}`
 
@@ -172,12 +181,10 @@ export function createClient(input: { key: string; name: string; baseURL: string
         method: "POST",
         body: JSON.stringify({ ...message, delivery: "steer" }),
         signal,
-      }).catch((cause: unknown) => {
-        if (cause instanceof CapyError && cause.status < 500) {
-          cause.message = `Your message was not sent. ${cause.message}`
-        }
-        throw cause
-      }),
+      }).catch(notSent),
+
+    create: (thread: NewThread) =>
+      json<Thread>("/threads", { method: "POST", body: JSON.stringify(thread) }).catch(notSent),
 
     async *followRun(source: Source, after: string | undefined, signal?: AbortSignal): AsyncGenerator<Frame> {
       let cursor = after

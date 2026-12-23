@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
 const root = join(import.meta.dirname, "..")
@@ -15,7 +15,16 @@ const run = (command: string, args: Array<string>, cwd = root) =>
 if (run("git", ["status", "--porcelain"]).trim()) {
   throw new Error("Commit your changes first. Only committed files are installed.")
 }
-if (run("opencode", ["api", "get", "/api/session/active"]).includes("ses_jam_")) {
+
+const get = (path: string) => JSON.parse(run("opencode", ["api", "get", path])).data
+
+const runsInCapy = (id: string) => {
+  const { location } = get(`/api/session/${id}`) as { location: { directory: string } }
+
+  return basename(dirname(location.directory)) === "opencode-capy"
+}
+
+if (Object.keys(get("/api/session/active")).some(runsInCapy)) {
   throw new Error("A Capy session is running. Install again when it finishes.")
 }
 

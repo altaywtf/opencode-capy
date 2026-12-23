@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto"
 import { basename, dirname } from "node:path"
 import { Model, Plugin, Provider } from "@opencode/plugin"
-import { capyOf, createMirror, LIBRARY, sourceOf, type View } from "./mirror.ts"
+import { canStart, capyOf, createMirror, LIBRARY, sourceOf, type View } from "./mirror.ts"
 import { INTEGRATION, PROVIDER } from "./orgs.ts"
 import { type Outgoing, runTurn, type Turn } from "./provider.ts"
 import { CapyRpc } from "./rpc.ts"
 import { runtimeModel } from "./runtime.ts"
+import { loadSessions } from "./sessions.ts"
 import type { Synced } from "./state.ts"
 
 const reported =
@@ -42,6 +43,7 @@ export default Plugin.define({
       editor.method.update({ integrationID: PROVIDER, method: { type: "env", names: ["CAPY_API_KEY"] } })
     })
 
+    await loadSessions(ctx)
     const mirror = createMirror(ctx)
 
     if (basename(dirname(ctx.location.directory)) === basename(LIBRARY)) {
@@ -117,7 +119,7 @@ export default Plugin.define({
     await ctx.session.hook("prompt", async (event) => {
       const session = await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined)
 
-      if (sourceOf(session)?.kind !== "thread" || capyOf(event.metadata).follow) {
+      if (!(sourceOf(session)?.kind === "thread" || canStart(session)) || capyOf(event.metadata).follow) {
         return
       }
       event.metadata = { ...event.metadata, capy: { ...capyOf(event.metadata), clientKey: event.messageID } }
@@ -126,10 +128,11 @@ export default Plugin.define({
     await ctx.session.hook(
       "context",
       async (event) => {
-        const source = sourceOf(await ctx.session.get({ sessionID: event.sessionID }))
+        const session = await ctx.session.get({ sessionID: event.sessionID })
+        const source = sourceOf(session)
 
-        if (!source) {
-          throw new Error("Capy models only work in sessions that mirror a Capy thread.")
+        if (!source && !canStart(session)) {
+          throw new Error("This session can't write to Capy. Start a new one in a Capy project.")
         }
         const lastReply = event.messages.findLastIndex((message) => message.role === "assistant")
         const unsent = event.messages.slice(lastReply + 1).filter((message) => message.role === "user")
@@ -149,22 +152,32 @@ export default Plugin.define({
           text: message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
         }))
 
-        if (!messages.length && !follow && source.kind === "subagent") {
+        if (!messages.length && !follow && source?.kind === "subagent") {
           throw new Error("Capy subagents are read-only. Write to the main thread instead.")
         }
-        await mirror.host.client(source)
         const { id, variant } = event.model
+        const choice = { modelId: id, ...(variant && variant !== "default" ? { reasoningMode: variant } : {}) }
+        const { openedBy } = capyOf(session.metadata)
+        const opens = !source || messages.some(({ clientKey }) => clientKey === openedBy)
 
-        const turn: Turn = messages.length
-          ? {
-              kind: "send",
-              source,
-              messages,
-              choice: { modelId: id, ...(variant && variant !== "default" ? { reasoningMode: variant } : {}) },
-            }
-          : follow
-            ? { kind: "follow", source, follow }
-            : { kind: "nothing", source }
+        const turnOf = (): Turn => {
+          if (messages.length && opens) {
+            return { kind: "start", sessionID: event.sessionID, messages, choice }
+          }
+          if (!source) {
+            throw new Error("Type a message to start a Capy thread.")
+          }
+          if (messages.length) {
+            return { kind: "send", source, messages, choice }
+          }
+          return follow ? { kind: "follow", source, follow } : { kind: "nothing", source }
+        }
+
+        const turn = turnOf()
+
+        if (source) {
+          await mirror.host.client(source)
+        }
 
         event.system.splice(0)
         event.messages.splice(0, event.messages.length - 1)

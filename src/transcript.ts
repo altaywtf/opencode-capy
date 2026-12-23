@@ -12,8 +12,6 @@ export type Link = {
 const HIDDEN_OUTPUT = "Capy shares only this summary. Open the thread in Capy for the output."
 const LINK_OUTPUT = "Runs in Capy. Open it to read along."
 
-export const sessionIDOf = (id: string) => `ses_${id}`
-
 type ToolRow = {
   id: string
   name: string

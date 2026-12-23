@@ -1,12 +1,13 @@
 import { mkdir, readFile } from "node:fs/promises"
 import { homedir } from "node:os"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { Model } from "@opencode/plugin"
 import type { Catalog, CapyModel, Client, Source, Subagent, Thread } from "./capy.ts"
 import { type Context, createOrgs, messageOf, type Org, PROVIDER } from "./orgs.ts"
 import type { Host } from "./provider.ts"
+import { adopt, sessionIDOf } from "./sessions.ts"
 import { type Follow, type Position, positionOf, segmentsOf, type Synced, unseen } from "./state.ts"
-import { type Link, sessionIDOf, toMessages, userText } from "./transcript.ts"
+import { type Link, toMessages, userText } from "./transcript.ts"
 
 export const LIBRARY = join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local/share"), "opencode-capy")
 
@@ -16,7 +17,7 @@ const CLAIM_MS = 60_000
 const CONTINUED = "Continued in Capy"
 const EVERYTHING = ruleOf({ hidden: new Set(), crew: true })
 
-type CapyMetadata = { threadId?: string; subagentId?: string; clientKey?: string; follow?: Follow }
+type CapyMetadata = { threadId?: string; openedBy?: string; subagentId?: string; clientKey?: string; follow?: Follow }
 
 export type Shared = {
   following: Set<string>
@@ -30,11 +31,12 @@ export type Shared = {
   folders?: Folders
   known: Map<string, { org: Org; thread: Thread }>
   arranged: number
+  starting: Set<string>
 }
 
 type Folders = Record<string, { folder: string; owner: string; org: string }>
 
-const SHARED = Symbol.for("opencode-capy.shared.v5")
+const SHARED = Symbol.for("opencode-capy.shared.v6")
 
 export const shared = (): Shared => {
   const host = globalThis as { [SHARED]?: Shared }
@@ -50,6 +52,7 @@ export const shared = (): Shared => {
     spawned: new Set(),
     known: new Map(),
     arranged: 0,
+    starting: new Set(),
   })
 }
 
@@ -66,6 +69,13 @@ export function sourceOf(session: { id: string; metadata?: Record<string, unknow
 
   return source && session?.id === sessionIDOf(source.id) ? source : undefined
 }
+
+export const canStart = (session: Session | undefined) =>
+  Boolean(session) &&
+  basename(dirname(session!.location.directory)) === basename(LIBRARY) &&
+  !session!.parentID &&
+  !session!.fork &&
+  !session!.metadata?.capy
 
 type Subject = {
   source: Source
@@ -186,7 +196,7 @@ const stepOf = (thread: Thread, view: View) => {
 }
 
 export function createMirror(ctx: Context) {
-  const { following, claims, titles, projects, identities, catalogs, waiting, spawned, known } = shared()
+  const { following, claims, titles, projects, identities, catalogs, waiting, spawned, known, starting } = shared()
   const organizations = createOrgs(ctx, identities)
   const plans = new Map<string, Plan>()
 
@@ -259,8 +269,61 @@ export function createMirror(ctx: Context) {
     return folder
   }
 
+  const placeOf = async (org: Org, owner: string) => {
+    if (owner.startsWith("none-")) {
+      return {}
+    }
+    if (!owner.startsWith("jam_")) {
+      return { projectId: owner }
+    }
+    const { projectId } = known.get(owner)?.thread ?? (await org.client.thread(owner))
+
+    return { captainId: owner, ...(projectId ? { projectId } : {}) }
+  }
+
+  const start: Host["start"] = async (sessionID, { clientKey, text }, choice) => {
+    const session = await ctx.session.get({ sessionID })
+    const existing = sourceOf(session)
+
+    if (existing) {
+      return existing
+    }
+    const claim = (await foldersOf())[basename(session.location.directory).toLowerCase()]
+    const { orgs, problems } = await organizations.list()
+    const org = orgs.find(({ id }) => id === claim?.org)
+
+    if (!claim || !org) {
+      throw new Error(problems[0] ?? "This folder's Capy organization is not connected. Run /connect and choose Capy.")
+    }
+    starting.add(sessionID)
+
+    try {
+      const place = await placeOf(org, claim.owner)
+      const thread = await org.client.create({ requestId: clientKey, message: text, model: choice, ...place })
+      const { title, activity } = fromThread(thread)
+      known.set(thread.id, { org, thread })
+      claims.set(thread.id, Date.now() + CLAIM_MS)
+      await adopt(ctx, thread.id, sessionID)
+      await remember(thread.id, {
+        known: [],
+        activity,
+        title,
+        model: choice.modelId,
+        group: claim.folder,
+        org: org.id,
+      })
+      const metadata = { ...session.metadata, capy: { threadId: thread.id, openedBy: clientKey } }
+      await ctx.session.update({ sessionID, metadata, ...(thread.title ? { title } : {}) })
+
+      return { kind: "thread", id: thread.id }
+    } finally {
+      starting.delete(sessionID)
+    }
+  }
+
   const host: Host = {
     client,
+    start,
     titles,
     following,
     links: {
@@ -290,6 +353,10 @@ export function createMirror(ctx: Context) {
 
       const { activity, title } = subject
       const model = subject.model ?? synced?.model ?? null
+
+      if (synced && synced.title !== title) {
+        await ctx.session.update({ sessionID: sessionIDOf(source.id), title })
+      }
       await remember(source.id, { ...position, activity, title, model, group: synced?.group ?? "", org: org.id })
       claims.delete(source.id)
     },
@@ -441,6 +508,7 @@ export function createMirror(ctx: Context) {
     const capy = org.client
     const subject = fromThread(thread)
     const sessionID = sessionIDOf(thread.id)
+    const mayBeStarting = starting.size > 0
 
     const [synced, session, wasLive] = await Promise.all([
       syncedIn(org, thread.id),
@@ -453,8 +521,8 @@ export function createMirror(ctx: Context) {
     const { folder, group } = place
     const step = stepOf(thread, view)
 
-    if (session && !sourceOf(session)) {
-      return [{ ...step, action: "none" }]
+    if (session ? !sourceOf(session) : mayBeStarting) {
+      return [{ ...step, action: "none", wants: false }]
     }
 
     const changed = !session || !synced || synced.activity !== subject.activity || subject.working

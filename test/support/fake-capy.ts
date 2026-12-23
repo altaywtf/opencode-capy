@@ -35,6 +35,14 @@ const MODELS = {
   default: { modelId: OPUS },
 }
 
+type Created = {
+  requestId: string
+  message: string
+  model: { modelId: string; reasoningMode?: string }
+  projectId?: string
+  captainId?: string
+}
+
 export class FakeCapy {
   readonly key: string
   readonly org: string
@@ -42,6 +50,9 @@ export class FakeCapy {
   models: typeof MODELS = MODELS
   scoped = false
   stalled = 0
+  loseNext: "create" | "stream" | undefined
+  #holding: Promise<void> | undefined
+  readonly created: Array<Created> = []
   readonly refused = new Set<string>()
   #gate: Promise<void> | undefined
   readonly threads = new Map<string, FakeThread>()
@@ -64,6 +75,18 @@ export class FakeCapy {
     return () => {
       this.#gate = undefined
       this.stalled = 0
+      open?.()
+    }
+  }
+
+  holdCreates() {
+    let open: (() => void) | undefined
+    this.#holding = new Promise((resolve) => {
+      open = resolve
+    })
+
+    return () => {
+      this.#holding = undefined
       open?.()
     }
   }
@@ -271,6 +294,9 @@ export class FakeCapy {
     if (path === "/models") {
       return send(200, this.models)
     }
+    if (path === "/threads" && req.method === "POST") {
+      return this.#create(JSON.parse(raw), send)
+    }
     if (path === "/threads") {
       return send(200, {
         items: threads.filter((thread) => !thread.info.threadId).map((thread) => thread.info),
@@ -308,10 +334,50 @@ export class FakeCapy {
     if (action === "message" && kind === "threads") {
       return this.#receive(id, thread, JSON.parse(raw), send)
     }
+    if (action === "stream" && this.loseNext === "stream") {
+      this.loseNext = undefined
+      return send(500, { _tag: "capy/Internal" })
+    }
     if (action === "stream") {
       return this.#stream(thread, req, res)
     }
     send(405, { _tag: "capy/ReadOnly" })
+  }
+
+  async #create(body: Created, send: (status: number, body: unknown) => void) {
+    if (this.refused.has("create")) {
+      return send(400, { _tag: "ModelSelection.Rejected" })
+    }
+    if (body.projectId && !this.projects.has(body.projectId)) {
+      return send(404, { _tag: "capy/ProjectNotFound" })
+    }
+    const id = `jam_01${body.requestId.replaceAll(/[^0-9A-Za-z]/g, "").toUpperCase()}`
+
+    if (!this.threads.has(id)) {
+      this.created.push(body)
+      const captain = body.captainId ? { jamId: body.captainId, name: this.get(body.captainId).info.title ?? "" } : null
+      this.add(id, "", { title: null, projectId: body.projectId ?? null, lastModelId: body.model.modelId, captain })
+      this.entry(id, { source: "user", text: body.message, authorName: "Altay" })
+      this.#play(id, body.message)
+    }
+    await this.#holding
+
+    if (this.loseNext === "create") {
+      this.loseNext = undefined
+      return send(500, { _tag: "capy/Internal" })
+    }
+    send(200, this.get(id).info)
+  }
+
+  #play(id: string, text: string) {
+    const spawn = text.match(/spawn (jam_\w+)/)?.[1]
+    const steps = this.#script(id, text, spawn ? { spawn } : {})
+    void (async () => {
+      while (!steps.next().done) {
+        await tick()
+      }
+      this.get(id).info.title ??= `About ${text}`
+    })()
   }
 
   #receive(
@@ -333,13 +399,7 @@ export class FakeCapy {
     if (model) {
       thread.info.lastModelId = model.modelId
     }
-    const spawn = text.match(/spawn (jam_\w+)/)?.[1]
-    const steps = this.#script(id, text, spawn ? { spawn } : {})
-    void (async () => {
-      while (!steps.next().done) {
-        await tick()
-      }
-    })()
+    this.#play(id, text)
 
     send(200, { id: cursor, deduped: false })
   }

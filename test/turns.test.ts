@@ -210,7 +210,7 @@ describe("turns", () => {
     assert.match(await world.lastError(LOGS), /read-only/)
     const fork = (await world.opencode.api("POST", `/api/session/${CAPTAIN}/fork`, {})).data.id
     await world.opencode.prompt(fork, "hello fork")
-    assert.match(await world.lastError(fork), /only work in sessions that mirror/)
+    assert.match(await world.lastError(fork), /can't write to Capy/)
     assert.equal(world.capy.posts.length, before)
     assert.deepEqual(
       world.capy.posts.map(({ text }) => text),

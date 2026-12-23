@@ -1,17 +1,20 @@
 import type { Choice, Client, Entry, Source, Subagent } from "./capy.ts"
 import type { RuntimeEvent } from "./runtime.ts"
 import type { Follow, Position } from "./state.ts"
-import { type Link, linkRow, sessionIDOf, toolRows, userText } from "./transcript.ts"
+import { sessionIDOf } from "./sessions.ts"
+import { type Link, linkRow, toolRows, userText } from "./transcript.ts"
 
 export type Outgoing = { text: string; clientKey: string }
 
 export type Turn =
+  | { kind: "start"; sessionID: string; messages: Array<Outgoing>; choice: Choice }
   | { kind: "send"; source: Source; messages: Array<Outgoing>; choice: Choice }
   | { kind: "follow"; source: Source; follow: Follow }
   | { kind: "nothing"; source: Source }
 
 export type Host = {
   client(source: Source): Promise<Client>
+  start(sessionID: string, message: Outgoing, choice: Choice): Promise<Source>
   moved(source: Source, position: Position): Promise<void>
   titles: Map<string, string>
   following: Set<string>
@@ -29,10 +32,11 @@ export async function* runTurn(host: Host, turn: Turn, signal?: AbortSignal): As
   if (turn.kind === "nothing") {
     return
   }
-  const { source } = turn
+  const source = turn.kind === "start" ? await host.start(turn.sessionID, turn.messages[0], turn.choice) : turn.source
+  let opening = turn.kind === "start" ? turn.messages[0].text.trim() : undefined
   const client = await host.client(source)
   const known = new Set(turn.kind === "follow" ? turn.follow.known : [])
-  const own = new Set(turn.kind === "send" ? turn.messages.map((message) => message.clientKey) : [])
+  const own = new Set("messages" in turn ? turn.messages.map((message) => message.clientKey) : [])
   const drafts = new Map<string, string>()
   const calls = new Set<string>()
 
@@ -70,6 +74,12 @@ export async function* runTurn(host: Host, turn: Turn, signal?: AbortSignal): As
       return
     }
     yield* missed(entry.createdAt)
+
+    if (entry.source === "user" && entry.text.trim() === opening) {
+      opening = undefined
+
+      return
+    }
 
     if (entry.source === "user" && !(entry.clientKey && own.has(entry.clientKey))) {
       const quoted = userText(entry, true, host.titles)
@@ -130,6 +140,12 @@ export async function* runTurn(host: Host, turn: Turn, signal?: AbortSignal): As
 
   try {
     let after = turn.kind === "follow" ? turn.follow.after : undefined
+
+    if (turn.kind === "start") {
+      for (const message of turn.messages.slice(1)) {
+        await client.send(source.id, message, signal)
+      }
+    }
 
     if (turn.kind === "send") {
       const { lastModelId } = await client.thread(source.id)

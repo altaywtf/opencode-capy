@@ -94,18 +94,20 @@ export async function startOpenCode(capyURL: string, { editable = false } = {}) 
   const port = await freePort()
   const log = createWriteStream(join(home, "server.log"))
 
-  const server = spawn(
-    join(ROOT, "node_modules/.bin/opencode"),
-    ["serve", "--hostname", "127.0.0.1", "--port", String(port)],
-    {
-      cwd: join(home, "work"),
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  )
+  const launch = () => {
+    const child = spawn(
+      join(ROOT, "node_modules/.bin/opencode"),
+      ["serve", "--hostname", "127.0.0.1", "--port", String(port)],
+      { cwd: join(home, "work"), env, stdio: ["ignore", "pipe", "pipe"] },
+    )
 
-  server.stdout.pipe(log)
-  server.stderr.pipe(log)
+    child.stdout.pipe(log, { end: false })
+    child.stderr.pipe(log, { end: false })
+
+    return child
+  }
+
+  let server = launch()
   const base = `http://127.0.0.1:${port}`
 
   const api = async (method: string, path: string, body?: unknown) => {
@@ -126,11 +128,15 @@ export async function startOpenCode(capyURL: string, { editable = false } = {}) 
     return text ? JSON.parse(text) : undefined
   }
 
-  const stop = async () => {
+  const quit = async () => {
     if (server.exitCode === null) {
       server.kill()
       await once(server, "exit")
     }
+  }
+
+  const stop = async () => {
+    await quit()
 
     if (process.env.KEEP_LOGS && !process.env.CAPY_API_KEY) {
       console.log(`logs: ${home}`)
@@ -139,8 +145,11 @@ export async function startOpenCode(capyURL: string, { editable = false } = {}) 
     }
   }
 
+  const loaded = () =>
+    eventually("the plugin to load", () => api("GET", "/api/integration/capy").catch(() => undefined), 60)
+
   try {
-    await eventually("the plugin to load", () => api("GET", "/api/integration/capy").catch(() => undefined), 60)
+    await loaded()
   } catch (cause) {
     await stop()
     throw cause
@@ -160,6 +169,11 @@ export async function startOpenCode(capyURL: string, { editable = false } = {}) 
     session,
     messages,
     stop,
+    async restart() {
+      await quit()
+      server = launch()
+      await loaded()
+    },
     connect: (key: string, label?: string) =>
       api("POST", "/api/integration/capy/connect/key", { key, ...(label ? { label } : {}) }),
     group: async (id: string) => (await session(id)).location.directory.split("/").at(-1),

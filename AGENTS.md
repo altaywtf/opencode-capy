@@ -14,15 +14,17 @@ An OpenCode plugin that mirrors Capy threads as native sessions. [README](README
 
 ## Must not break
 
-- Only a prompt a person typed in a thread's own session may post to Capy. Forks, subagents, synced messages and retries
-  never post.
+- Only a prompt a person typed may post to Capy, from a thread's own session or a new session in a Capy folder. Forks,
+  subagents, synced messages and retries never post.
+- A first message starts one thread, however often it's retried. `requestId` is the message's id.
 - A message goes only to the organization its thread came from. If that key is gone, fail; never try another one.
 - Restore only the sessions the settings archived. Leave the ones a person archived alone.
 - Deleting a session deletes its children. Replace a session only when it has none or they get imported again.
 - Never move, replace or reload the session on screen.
 - A settings change never waits for Capy, and an older sync never undoes it.
 - A message that failed stays failed. The next message must not send it again.
-- A session belongs to a Capy thread only if its id is `ses_<capy id>`. Forks copy the metadata.
+- A session belongs to a Capy thread only if `sessionIDOf` its Capy id returns that session. Forks copy the metadata.
+  [`src/sessions.ts`](src/sessions.ts) remembers the sessions that started a thread; every other one is `ses_<capy id>`.
 
 ## Relies on OpenCode internals
 
