@@ -1,0 +1,7 @@
+id = "capy"
+name = "Capy"
+version = "0.0.4"
+contract = "1.22"
+entry = "init.ts"
+description = "Capy threads as native OpenCode sessions"
+capabilities = ["server-write"]

@@ -1,0 +1,27 @@
+import { Rpc } from "@opencode/plugin/rpc"
+
+const idInput = {
+  type: "object",
+  properties: { id: { type: "string" } },
+  required: ["id"],
+  additionalProperties: false,
+} as const
+const anyObject = { type: "object" } as const
+
+export const CapyRpc = Rpc.define({
+  id: "capy",
+  methods: {
+    sync: {
+      input: {
+        type: "object",
+        properties: { open: { type: "array", items: { type: "string" } }, active: { type: "string" }, groupBy: { type: "string", enum: ["project", "captain"] } },
+        required: ["open"],
+        additionalProperties: false,
+      },
+      output: anyObject,
+    },
+    transcript: { input: idInput, output: anyObject },
+    imported: { input: idInput, output: anyObject },
+  },
+  events: {},
+})
