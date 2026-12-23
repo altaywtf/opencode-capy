@@ -11,7 +11,7 @@ export type Turn =
   | { kind: "nothing"; source: Source }
 
 export type Host = {
-  client(): Promise<Client>
+  client(source: Source): Promise<Client>
   moved(source: Source, position: Position): Promise<void>
   titles: Map<string, string>
   following: Set<string>
@@ -29,8 +29,8 @@ export async function* runTurn(host: Host, turn: Turn, signal?: AbortSignal): As
   if (turn.kind === "nothing") {
     return
   }
-  const client = await host.client()
   const { source } = turn
+  const client = await host.client(source)
   const known = new Set(turn.kind === "follow" ? turn.follow.known : [])
   const own = new Set(turn.kind === "send" ? turn.messages.map((message) => message.clientKey) : [])
   const drafts = new Map<string, string>()

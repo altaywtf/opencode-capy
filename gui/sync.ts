@@ -11,7 +11,17 @@ export type Shown = Record<string, { activity: string; working: boolean }>
 
 export type OpenTab = { sessionID: string; active: boolean }
 
-export type Settings = { groupBy: "project" | "captain" }
+export type Settings = {
+  groupBy: "project" | "captain"
+  limit: number
+  openTabs: "activity" | "needs-me" | "never"
+  crew: boolean
+  hidden: Array<string>
+}
+
+export type Org = { id: string; name: string; projects: Array<{ id: string; name: string }> }
+
+export const DEFAULTS: Settings = { groupBy: "project", limit: 20, openTabs: "activity", crew: true, hidden: [] }
 
 export type Desktop = {
   call(method: string, input: Record<string, unknown>): Promise<Record<string, unknown>>
@@ -20,6 +30,7 @@ export type Desktop = {
   openTab(sessionID: string, focus: boolean): void
   shown: { get(): Shown; set(value: Shown): void }
   settings(): Settings
+  listed(orgs: Array<Org>): void
 }
 
 export function createSync(desktop: Desktop) {
@@ -61,10 +72,14 @@ export function createSync(desktop: Desktop) {
     const tabs = desktop.tabs()
     const active = tabs.find((tab) => tab.active)?.sessionID
     const open = tabs.map((tab) => tab.sessionID)
-    const { steps } = (await desktop.call("sync", { open, ...(active ? { active } : {}), ...desktop.settings() })) as {
+    const input = { open, ...(active ? { active } : {}), ...desktop.settings() }
+    const { steps, problems, orgs } = (await desktop.call("sync", input)) as {
       steps: Array<Step>
+      problems: Array<string>
+      orgs: Array<Org>
     }
-    const failures: Array<Error> = []
+    desktop.listed(orgs)
+    const failures = problems.map((problem) => new Error(problem))
     let shown: Shown = {}
 
     for (const step of steps) {
@@ -86,8 +101,19 @@ export function createSync(desktop: Desktop) {
     return steps
   }
 
-  return () =>
-    (running ??= sync().finally(() => {
-      running = undefined
-    }))
+  const start = () => {
+    const next = (running ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(sync)
+      .finally(() => {
+        if (running === next) {
+          running = undefined
+        }
+      })
+    running = next
+
+    return next
+  }
+
+  return { sync: () => running ?? start(), syncAgain: start }
 }

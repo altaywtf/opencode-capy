@@ -59,10 +59,15 @@ const MAX_RECONNECTS = 5
 const MAX_PAGES = 4
 
 export class CapyError extends Error {
-  constructor(status: number, tag: string) {
+  readonly status: number
+
+  constructor(status: number, tag: string, name: string) {
     super(
-      status === 401 ? "Capy rejected the API key. Reconnect Capy with /connect." : `Capy answered ${status} ${tag}`,
+      status === 401
+        ? `Capy rejected the API key “${name}”. Connect it again with /connect.`
+        : `Capy answered ${status} ${tag}`,
     )
+    this.status = status
   }
 }
 
@@ -70,7 +75,7 @@ export type Client = ReturnType<typeof createClient>
 
 const pathOf = (source: Source) => `/${source.kind}s/${source.id}`
 
-export function createClient(input: { key: string; baseURL: string }) {
+export function createClient(input: { key: string; name: string; baseURL: string }) {
   const request = async (path: string, init: RequestInit = {}) => {
     const response = await fetch(`${input.baseURL}${path}`, {
       ...init,
@@ -81,7 +86,7 @@ export function createClient(input: { key: string; baseURL: string }) {
       return response
     }
     const body = await response.json().catch(() => ({}))
-    throw new CapyError(response.status, typeof body?._tag === "string" ? body._tag : "unknown error")
+    throw new CapyError(response.status, typeof body?._tag === "string" ? body._tag : "unknown error", input.name)
   }
 
   const json = async <T>(path: string, init?: RequestInit): Promise<T> => (await request(path, init)).json()
@@ -102,6 +107,8 @@ export function createClient(input: { key: string; baseURL: string }) {
 
   return {
     since,
+    organization: () =>
+      json<{ organization: { id: string; name: string } }>("/usage/balance").then(({ organization }) => organization),
     models: () => json<Catalog>("/models"),
     projects: () => json<{ items: Array<{ id: string; name: string }> }>("/projects").then((page) => page.items),
     thread: (threadId: string) => json<Thread>(`/threads/${threadId}`),
@@ -193,7 +200,7 @@ export function createClient(input: { key: string; baseURL: string }) {
             }
 
             if (frame.event === "error") {
-              throw new CapyError(0, String(frame.data.message ?? frame.data.code))
+              throw new CapyError(0, String(frame.data.message ?? frame.data.code), input.name)
             }
             yield frame
 

@@ -133,7 +133,7 @@ describe("turns", () => {
     const { group, session } = world.opencode
     world.desktop.closeAll()
     world.desktop.view(CAPTAIN)
-    world.desktop.groupBy("captain")
+    world.desktop.set({ groupBy: "captain" })
     assert.deepEqual((await world.desktop.sync()).sort(), ["CREW replace", "PRS replace"])
     assert.equal(await group(CAPTAIN), "Frontend")
     world.desktop.closeAll()
@@ -145,7 +145,7 @@ describe("turns", () => {
       "Frontend",
     ])
     assert.deepEqual(await world.desktop.sync(), [])
-    world.desktop.groupBy("project")
+    world.desktop.set({ groupBy: "project" })
     await world.desktop.sync()
     assert.deepEqual(await Promise.all([CAPTAIN, CREW, LOGS].map(group)), ["Frontend", "Frontend", "Frontend"])
     assert.equal((await session(LOGS)).parentID, CAPTAIN)

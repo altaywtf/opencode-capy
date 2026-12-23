@@ -4,7 +4,13 @@ export type Position = { after?: string; known: Array<string> }
 
 export type Follow = Position & { until?: string }
 
-export type Synced = Position & { activity: string; model: string | null; title: string; group: string }
+export type Synced = Position & {
+  activity: string
+  model: string | null
+  title: string
+  group: string
+  org?: string
+}
 
 export type Segment = { users: Array<Entry>; follow: Follow }
 

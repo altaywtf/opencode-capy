@@ -1,6 +1,6 @@
 id = "capy"
 name = "Capy"
-version = "0.0.5"
+version = "0.1.0"
 contract = "1.22"
 entry = "init.ts"
 description = "Capy threads as native OpenCode sessions"

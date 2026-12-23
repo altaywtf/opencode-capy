@@ -5,7 +5,7 @@ import { createServer, type AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { createSync, type OpenTab, type Settings, type Shown } from "../../gui/sync.ts"
+import { createSync, DEFAULTS, type OpenTab, type Org, type Settings, type Shown } from "../../gui/sync.ts"
 
 const ROOT = join(import.meta.dirname, "../..")
 const PASSWORD = "test"
@@ -24,6 +24,7 @@ export type Message = {
 
 export type Session = {
   id: string
+  time: { archived?: number }
   title: string
   parentID?: string
   location: { directory: string }
@@ -173,10 +174,11 @@ export type OpenCode = Awaited<ReturnType<typeof startOpenCode>>
 export function openDesktop(opencode: OpenCode) {
   let shown: Shown = {}
   let tabs: Array<OpenTab> = []
-  let settings: Settings = { groupBy: "project" }
+  let settings = DEFAULTS
+  let orgs: Array<Org> = []
   const requests: Array<string> = []
 
-  const run = createSync({
+  const { sync, syncAgain } = createSync({
     async call(method, input) {
       const { output } = await opencode.api("POST", `/api/rpc/capy/${method}`, { input })
 
@@ -207,6 +209,9 @@ export function openDesktop(opencode: OpenCode) {
       },
     },
     settings: () => settings,
+    listed(value) {
+      orgs = value
+    },
   })
 
   return {
@@ -218,14 +223,16 @@ export function openDesktop(opencode: OpenCode) {
         { sessionID, active: true },
       ]
     },
-    groupBy(groupBy: Settings["groupBy"]) {
-      settings = { ...settings, groupBy }
+    set(changes: Partial<Settings>) {
+      settings = { ...settings, ...changes }
     },
+    orgs: () => orgs,
+    syncAgain,
     closeAll() {
       tabs = []
     },
     async sync() {
-      const steps = await run()
+      const steps = await sync()
 
       return steps.flatMap((step) =>
         step.action === "none" ? [] : [`${step.id.replace("jam_01", "")} ${step.action}`],

@@ -37,15 +37,19 @@ const MODELS = {
 
 export class FakeCapy {
   readonly key: string
-  readonly project: string
+  readonly org: string
+  readonly projects: Map<string, string>
+  models: typeof MODELS = MODELS
+  scoped = false
   readonly threads = new Map<string, FakeThread>()
   readonly posts: Array<Post> = []
   #clock = Date.parse("2026-12-23T10:00:00Z")
   #counter = 1
 
-  constructor(key: string, project: string) {
+  constructor(key: string, org: string, projects: Array<string>) {
     this.key = key
-    this.project = project
+    this.org = org
+    this.projects = new Map(projects.map((name) => [`project_${org}_${name}`, name]))
   }
 
   #now = () => new Date((this.#clock += 1000)).toISOString()
@@ -63,7 +67,7 @@ export class FakeCapy {
     const thread: FakeThread = {
       info: {
         id,
-        projectId: `project_${this.project}`,
+        projectId: [...this.projects.keys()][0],
         title,
         status: "idle",
         archived: false,
@@ -237,10 +241,15 @@ export class FakeCapy {
     const threads = [...this.threads.values()]
 
     if (path === "/projects") {
-      return send(200, { items: [{ id: `project_${this.project}`, name: this.project }] })
+      return send(200, { items: [...this.projects].map(([projectId, name]) => ({ id: projectId, name })) })
+    }
+    if (path === "/usage/balance") {
+      return this.scoped
+        ? send(403, { _tag: "capy/WholeOrgKeyRequired" })
+        : send(200, { organization: { id: `org_${this.org}`, name: this.org } })
     }
     if (path === "/models") {
-      return send(200, MODELS)
+      return send(200, this.models)
     }
     if (path === "/threads") {
       return send(200, {

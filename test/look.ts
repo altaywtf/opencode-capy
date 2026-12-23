@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
+import { FakeCapy } from "./support/fake-capy.ts"
 import { startWorld } from "./support/world.ts"
 
 const APP = "/Applications/OpenCode.app/Contents/MacOS/OpenCode"
@@ -27,9 +28,14 @@ if (!output) {
   throw new Error('Usage: pnpm look <picture.png> [--at seconds] [--taps \'[{"t":11,"key":"…"}]\'] [--text]')
 }
 
-const world = await startWorld()
+const acme = new FakeCapy("capy_acme", "Acme", ["Frontend", "Website"])
+acme.add("jam_01ACME", "Acme launch page")
+acme.entry("jam_01ACME", { source: "user", text: "Draft the launch page" })
+
+const world = await startWorld(acme)
 
 try {
+  await world.opencode.connect(acme.key, "Acme")
   const { base, env, home } = world.opencode
   const script = join(home, "taps.json")
   const tree = join(home, "tree.json")
@@ -49,7 +55,7 @@ try {
     }
 
     for (const { key, role, text } of elements) {
-      if (text || role === "button") console.log([role, key, text].join("\t"))
+      if (text || key) console.log([role, key, text].join("\t"))
     }
   }
 } finally {

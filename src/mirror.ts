@@ -1,22 +1,20 @@
 import { mkdir, readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
-import { Model, type Plugin, Provider } from "@opencode/plugin"
-import type { Catalog, Client, Source, Subagent, Thread } from "./capy.ts"
+import { Model } from "@opencode/plugin"
+import type { Catalog, CapyModel, Client, Source, Subagent, Thread } from "./capy.ts"
+import { type Context, createOrgs, messageOf, type Org, PROVIDER } from "./orgs.ts"
 import type { Host } from "./provider.ts"
 import { type Follow, type Position, positionOf, segmentsOf, type Synced, unseen } from "./state.ts"
 import { type Link, sessionIDOf, toMessages, userText } from "./transcript.ts"
 
-export type Context = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0]
-
-export const PROVIDER = Provider.ID.make("capy")
 export const LIBRARY = join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local/share"), "opencode-capy")
 
 const HISTORY = 300
-const LISTED = 20
 const RECENT_SUBAGENTS = 8
 const CLAIM_MS = 60_000
 const CONTINUED = "Continued in Capy"
+const EVERYTHING = ruleOf({ hidden: new Set(), crew: true })
 
 type CapyMetadata = { threadId?: string; subagentId?: string; clientKey?: string; follow?: Follow }
 
@@ -24,13 +22,17 @@ export type Shared = {
   following: Set<string>
   claims: Map<string, number>
   titles: Map<string, string>
-  projects: Map<string, string>
+  projects: Map<string, { name: string; org: string }>
+  identities: Map<string, { id: string; name: string }>
+  catalogs: Map<string, Catalog>
   waiting: Map<string, Array<Link>>
   spawned: Set<string>
-  catalog?: Catalog
+  folders?: Folders
 }
 
-const SHARED = Symbol.for("opencode-capy.shared.v3")
+type Folders = Record<string, { folder: string; owner: string; org: string }>
+
+const SHARED = Symbol.for("opencode-capy.shared.v4")
 
 export const shared = (): Shared => {
   const host = globalThis as { [SHARED]?: Shared }
@@ -40,6 +42,8 @@ export const shared = (): Shared => {
     claims: new Map(),
     titles: new Map(),
     projects: new Map(),
+    identities: new Map(),
+    catalogs: new Map(),
     waiting: new Map(),
     spawned: new Set(),
   })
@@ -86,9 +90,29 @@ const fromSubagent = (subagent: Subagent): Subject => ({
   model: null,
 })
 
-export type View = { open: Set<string>; active?: string; groupBy: "project" | "captain" }
+export type View = {
+  open: Set<string>
+  active?: string
+  groupBy: "project" | "captain"
+  limit: number
+  openTabs: "activity" | "needs-me" | "never"
+  crew: boolean
+  hidden: Set<string>
+}
 
-type Plan = { subject: Subject; group: string; parentID?: string; links: Array<Link>; started: Array<string> }
+type Group = { owner: string; name: string }
+
+type Hidden = { rule: string; sessions: Array<string> }
+
+type Plan = {
+  org: Org
+  folder: string
+  subject: Subject
+  group: string
+  parentID?: string
+  links: Array<Link>
+  started: Array<string>
+}
 
 export type Step = {
   id: string
@@ -100,7 +124,7 @@ export type Step = {
 }
 
 const modelRef = (id: string) => ({ id: Model.ID.make(id), providerID: PROVIDER })
-const folderOf = (group: string) => group.replaceAll(/[^\p{L}\p{N} _-]/gu, "-")
+const folderNamed = (group: string) => group.replaceAll(/[^\p{L}\p{N} _-]/gu, "-")
 
 const followMetadata = ({ after, known, until }: Follow) => ({
   capy: { follow: { known, ...(after ? { after } : {}), ...(until ? { until } : {}) } },
@@ -109,6 +133,22 @@ const followMetadata = ({ after, known, until }: Follow) => ({
 const quietChild = (id: string) => ({
   codemodeAgent: { childID: sessionIDOf(id), kind: "agent", structured: false },
 })
+
+function ruleOf({ hidden, crew }: Pick<View, "hidden" | "crew">) {
+  return JSON.stringify({ hidden: [...hidden].sort(), crew })
+}
+
+const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name)
+
+const shows = (thread: Thread, { hidden, crew }: View) => !hidden.has(thread.projectId ?? "") && (thread.member || crew)
+
+function wants(thread: Thread, { openTabs }: View) {
+  const needsMe = Boolean(thread.needsYou)
+
+  return (
+    openTabs !== "never" && (needsMe || (openTabs === "activity" && (thread.hasUnreads || thread.status === "working")))
+  )
+}
 
 function pick(subagents: Array<Subagent>) {
   const started = subagents.filter((subagent) => subagent.status !== "draft" && !subagent.archived)
@@ -123,8 +163,9 @@ function pick(subagents: Array<Subagent>) {
   return started.filter(({ id, status }) => status === "working" || status === "waiting" || recent.has(id))
 }
 
-export function createMirror(ctx: Context, client: () => Promise<Client>) {
-  const { following, claims, titles, projects, waiting, spawned } = shared()
+export function createMirror(ctx: Context) {
+  const { following, claims, titles, projects, identities, catalogs, waiting, spawned } = shared()
+  const organizations = createOrgs(ctx, identities)
   const plans = new Map<string, Plan>()
 
   const syncedOf = async (id: string) => (await ctx.storage.get(`mirror:${id}`)) as Synced | undefined
@@ -132,20 +173,68 @@ export function createMirror(ctx: Context, client: () => Promise<Client>) {
   const linkedOf = async (id: string) => ((await ctx.storage.get(`linked:${id}`)) as Array<string> | undefined) ?? []
   const busy = (id: string) => following.has(id) || (claims.get(id) ?? 0) > Date.now()
 
-  const catalog = async (): Promise<Catalog> => {
-    const state = shared()
+  const syncedIn = async (org: Org, id: string) => {
+    const synced = await syncedOf(id)
 
-    if (state.catalog) {
-      return state.catalog
+    if (!synced || synced.org === org.id) {
+      return synced
     }
-    const fresh = await (await client()).models()
-    state.catalog = {
+    const moved = { ...synced, org: org.id }
+    await remember(id, moved)
+
+    return moved
+  }
+
+  const orgOf = async (source: Source): Promise<Org> => {
+    const [synced, { orgs, problems }] = await Promise.all([syncedOf(source.id), organizations.list()])
+    const org = orgs.find(({ id }) => id === synced?.org) ?? (synced?.org || orgs.length > 1 ? undefined : orgs[0])
+
+    if (!org) {
+      throw new Error(problems[0] ?? "This thread's Capy organization is not connected. Run /connect and choose Capy.")
+    }
+    return org
+  }
+
+  const client = async (source: Source) => (await orgOf(source)).client
+
+  const catalogOf = async (org: Org): Promise<Catalog> => {
+    const known = catalogs.get(org.id)
+
+    if (known) {
+      return known
+    }
+    const fresh = await org.client.models()
+
+    const catalog: Catalog = {
       items: fresh.items.map(({ id, name, reasoningModes }) => ({ id, name, reasoningModes })),
       default: { modelId: fresh.default.modelId },
     }
-    await ctx.storage.set("catalog", state.catalog)
+    catalogs.set(org.id, catalog)
+    await ctx.storage.set(`catalog:${org.id}`, catalog)
 
-    return state.catalog
+    return catalog
+  }
+
+  const foldersOf = async (): Promise<Folders> => {
+    const state = shared()
+    const saved = state.folders ?? ((await ctx.storage.get("folders")) as Folders | undefined) ?? {}
+
+    return (state.folders ??= saved)
+  }
+
+  const folderFor = async (org: Org, { owner, name }: Group) => {
+    const folders = await foldersOf()
+    const plain = folderNamed(name)
+    const candidates = [plain, `${plain} (${folderNamed(org.name)})`, `${plain} (${folderNamed(owner)})`]
+
+    const folder =
+      candidates.find((candidate) => (folders[candidate.toLowerCase()]?.owner ?? owner) === owner) ?? candidates[2]
+
+    if (folders[folder.toLowerCase()]?.org !== org.id) {
+      folders[folder.toLowerCase()] = { folder, owner, org: org.id }
+      await ctx.storage.set("folders", folders)
+    }
+    return folder
   }
 
   const host: Host = {
@@ -167,7 +256,8 @@ export function createMirror(ctx: Context, client: () => Promise<Client>) {
       },
     },
     async moved(source, position) {
-      const capy = await client()
+      const org = await orgOf(source)
+      const capy = org.client
 
       const [synced, subject] = await Promise.all([
         syncedOf(source.id),
@@ -178,7 +268,7 @@ export function createMirror(ctx: Context, client: () => Promise<Client>) {
 
       const { activity, title } = subject
       const model = subject.model ?? synced?.model ?? null
-      await remember(source.id, { ...position, activity, title, model, group: synced?.group ?? "" })
+      await remember(source.id, { ...position, activity, title, model, group: synced?.group ?? "", org: org.id })
       claims.delete(source.id)
     },
   }
@@ -201,7 +291,7 @@ export function createMirror(ctx: Context, client: () => Promise<Client>) {
 
     const position: Position = { after: synced.after, known: synced.known }
     const fresh = unseen(await capy.since(source, synced.after), position)
-    await remember(source.id, { ...position, activity, title, model, group: synced.group })
+    await remember(source.id, { ...position, activity, title, model, group: synced.group, org: synced.org })
 
     if (!fresh.length && !working) {
       return false
@@ -234,43 +324,92 @@ export function createMirror(ctx: Context, client: () => Promise<Client>) {
     }
   }
 
-  const projectOf = async (capy: Client, thread: Thread) => {
-    if (!thread.projectId) {
-      return "No project"
+  const loadProjects = async (org: Org, threads: Array<Thread>) => {
+    const listed = [...projects.values()].some((project) => project.org === org.id)
+
+    if (listed && threads.every(({ projectId }) => !projectId || projects.has(projectId))) {
+      return
     }
-    if (!projects.has(thread.projectId)) {
-      for (const { id, name } of await capy.projects()) projects.set(id, name)
+    for (const { id, name } of await org.client.projects()) {
+      projects.set(id, { name, org: org.id })
     }
-    return projects.get(thread.projectId) ?? "No project"
   }
 
-  const family = async (
-    capy: Client,
-    thread: Thread,
-    chosen: Array<Thread>,
-    { open, active, groupBy }: View,
-  ): Promise<Array<Step>> => {
+  const hideAndRestore = async (org: Org, view: View) => {
+    const key = `hidden:${org.id}`
+    const rule = ruleOf(view)
+    const before = ((await ctx.storage.get(key)) as Hidden | undefined) ?? { rule: EVERYTHING, sessions: [] }
+
+    if (before.rule === rule) {
+      return
+    }
+    const hidden = new Set(before.sessions)
+
+    for (const { folder, org: owner } of Object.values(await foldersOf())) {
+      if (owner !== org.id) {
+        continue
+      }
+      const { data } = await ctx.session.list({ directory: join(LIBRARY, folder), parentID: null, limit: 200 })
+
+      for (const session of data) {
+        const source = sourceOf(session)
+        const thread = source?.kind === "thread" ? await org.client.thread(source.id).catch(() => undefined) : undefined
+
+        if (!thread) {
+          continue
+        }
+        const visible = shows(thread, view)
+
+        if (!visible && !session.time.archived) {
+          await ctx.session.update({ sessionID: session.id, archived: true })
+          hidden.add(session.id)
+        }
+        if (visible && hidden.delete(session.id) && session.time.archived) {
+          await ctx.session.update({ sessionID: session.id, archived: false })
+        }
+      }
+    }
+
+    await ctx.storage.set(key, { rule, sessions: [...hidden] } satisfies Hidden)
+  }
+
+  const family = async (org: Org, thread: Thread, chosen: Array<Thread>, view: View): Promise<Array<Step>> => {
+    const { open, active, groupBy } = view
+    const capy = org.client
     const subject = fromThread(thread)
     const sessionID = sessionIDOf(thread.id)
 
-    const [synced, session, wasLive, project] = await Promise.all([
-      syncedOf(thread.id),
+    const [synced, session, wasLive] = await Promise.all([
+      syncedIn(org, thread.id),
       ctx.session.get({ sessionID }).catch(() => undefined),
       ctx.storage.get(`live:${thread.id}`),
-      projectOf(capy, thread),
     ])
 
     const crew = chosen.filter((other) => other.captain?.jamId === thread.id)
     const leads = thread.crewCount !== null && (thread.crewCount > 0 || synced?.group === subject.title)
-    const captain = thread.captain?.name ?? (leads ? subject.title : undefined)
-    const group = (groupBy === "captain" && captain) || project
+    const project = projects.get(thread.projectId ?? "")
+
+    const captain = thread.captain
+      ? { owner: thread.captain.jamId, name: thread.captain.name }
+      : leads
+        ? { owner: thread.id, name: subject.title }
+        : undefined
+
+    const group: Group =
+      groupBy === "captain" && captain
+        ? captain
+        : thread.projectId && project
+          ? { owner: thread.projectId, name: project.name }
+          : { owner: `none-${org.id}`, name: "No project" }
+
+    const folder = await folderFor(org, group)
 
     const step = {
       id: thread.id,
       sessionID,
       activity: subject.activity,
       working: subject.working,
-      wants: thread.hasUnreads || Boolean(thread.needsYou) || subject.working,
+      wants: wants(thread, view),
     }
 
     if (session && !sourceOf(session)) {
@@ -278,7 +417,7 @@ export function createMirror(ctx: Context, client: () => Promise<Client>) {
     }
 
     const changed = !session || !synced || synced.activity !== subject.activity || subject.working
-    const elsewhere = Boolean(session) && basename(session!.location.directory) !== folderOf(group)
+    const elsewhere = Boolean(session) && basename(session!.location.directory) !== folder
     const all = spawned.delete(thread.id) || changed || elsewhere || wasLive ? await capy.subagents(thread.id) : []
     const picked = pick(all)
     const isLive = picked.some(({ status }) => status === "working" || status === "waiting")
@@ -315,8 +454,10 @@ export function createMirror(ctx: Context, client: () => Promise<Client>) {
     ]
 
     const planned = (of: Subject, parentID?: string): Plan => ({
+      org,
+      folder,
       subject: of,
-      group,
+      group: group.name,
       parentID,
       links: linksOf(of.source.id),
       started: all.map(({ id }) => id),
@@ -364,7 +505,7 @@ export function createMirror(ctx: Context, client: () => Promise<Client>) {
       }
 
       const [childSynced, childSession] = await Promise.all([
-        syncedOf(subagent.id),
+        syncedIn(org, subagent.id),
         ctx.session.get({ sessionID: childID }).catch(() => undefined),
       ])
 
@@ -388,28 +529,69 @@ export function createMirror(ctx: Context, client: () => Promise<Client>) {
     return [{ ...step, action }, ...(await Promise.all(children))]
   }
 
+  const syncOrg = async (org: Org, view: View) => {
+    const { listed, chosen } = await org.client.threads(view.limit, (threads) => {
+      const captains = new Set(
+        threads.filter((thread) => thread.member && thread.crewCount !== null).map(({ id }) => id),
+      )
+
+      return threads.filter(
+        (thread) =>
+          !thread.archived && shows(thread, view) && (thread.member || captains.has(thread.captain?.jamId ?? "")),
+      )
+    })
+
+    for (const thread of listed) {
+      titles.set(thread.id, fromThread(thread).title)
+    }
+    await Promise.all([catalogOf(org), loadProjects(org, listed), hideAndRestore(org, view)])
+    const families = await Promise.all(chosen.map((thread) => family(org, thread, chosen, view)))
+    await organizations.synced(org)
+
+    return families.flat()
+  }
+
   return {
     host,
-    catalog,
+
+    async modelsFor(folder: string): Promise<Array<CapyModel>> {
+      const claim = (await foldersOf())[folder.toLowerCase()]
+      const { orgs } = await organizations.list()
+      const org = orgs.find(({ id }) => id === claim?.org) ?? orgs[0]
+      const saved = async () => (await ctx.storage.get(`catalog:${claim?.org ?? org?.id}`)) as Catalog | undefined
+      const catalog = org ? await catalogOf(org).catch(saved) : await saved()
+
+      return catalog?.items ?? []
+    },
 
     async sync(view: View) {
-      const capy = await client()
-      await catalog()
+      const { orgs, problems } = await organizations.list()
+      const results = await Promise.allSettled(orgs.map((org) => syncOrg(org, view)))
+      const steps: Array<Step> = []
 
-      const { listed, chosen } = await capy.threads(LISTED, (threads) => {
-        const captains = new Set(
-          threads.filter((thread) => thread.member && thread.crewCount !== null).map(({ id }) => id),
-        )
-
-        return threads.filter(
-          (thread) => !thread.archived && (thread.member || captains.has(thread.captain?.jamId ?? "")),
-        )
-      })
-
-      for (const thread of listed) {
-        titles.set(thread.id, fromThread(thread).title)
+      for (const [index, result] of results.entries()) {
+        if (result.status === "fulfilled") {
+          steps.push(...result.value)
+          continue
+        }
+        await organizations.failed(orgs[index], result.reason)
+        problems.push(messageOf(result.reason))
       }
-      return (await Promise.all(chosen.map((thread) => family(capy, thread, chosen, view)))).flat()
+
+      return {
+        steps,
+        problems,
+        orgs: orgs
+          .map(({ id, name }) => ({
+            id,
+            name,
+            projects: [...projects]
+              .filter(([, project]) => project.org === id)
+              .map(([projectId, project]) => ({ id: projectId, name: project.name }))
+              .sort(byName),
+          }))
+          .sort(byName),
+      }
     },
 
     async transcript(id: string) {
@@ -418,16 +600,16 @@ export function createMirror(ctx: Context, client: () => Promise<Client>) {
       if (!plan) {
         throw new Error("Sync Capy before loading a transcript.")
       }
-      const { subject, group, parentID, links, started } = plan
+      const { org, folder, subject, group, parentID, links, started } = plan
       const { source } = subject
-      const [entries, models] = await Promise.all([(await client()).latest(source, HISTORY), catalog()])
-      const directory = join(LIBRARY, folderOf(group))
+      const [entries, models] = await Promise.all([org.client.latest(source, HISTORY), catalogOf(org)])
+      const directory = join(LIBRARY, folder)
       await mkdir(directory, { recursive: true })
       const used = subject.model ?? entries.findLast((entry) => entry.model)?.model
       const model = modelRef(models.items.some((item) => item.id === used) ? used! : models.default.modelId)
       await ctx.storage.set(`linked:${id}`, [...new Set([...links.map((link) => link.id), ...started])])
       const { activity, title } = subject
-      const synced: Synced = { ...positionOf(entries), activity, title, model: model.id, group }
+      const synced: Synced = { ...positionOf(entries), activity, title, model: model.id, group, org: org.id }
 
       return {
         synced,

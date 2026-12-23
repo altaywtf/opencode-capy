@@ -1,6 +1,6 @@
 {
   "name": "opencode-capy",
-  "version": "0.0.5",
+  "version": "0.1.0",
   "private": true,
   "description": "Capy threads as OpenCode sessions",
   "files": [

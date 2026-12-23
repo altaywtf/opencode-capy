@@ -20,6 +20,22 @@ pnpm install:app
 In OpenCode, run `/connect`, choose **Capy** and paste the key. Threads appear within 30 seconds. To sync now, run
 **Capy: Sync threads** from the command palette.
 
+## Organizations
+
+A Capy API key belongs to one organization. To add another, run `/connect` again and paste its key. Every organization
+syncs, and each message goes to the organization its thread belongs to. When two projects share a name, the one added
+later gets its organization's name in brackets.
+
+## Settings
+
+Open **Settings → Capy** to choose:
+
+- whether the sidebar groups threads by project or by captain
+- how many recent threads to sync from each organization
+- which threads open a tab by themselves
+- whether to show crew threads you haven't joined
+- which projects to show. Turning one off archives its threads in OpenCode, and turning it on brings them back.
+
 ## Limits
 
 - Threads sync only while the desktop app is open.

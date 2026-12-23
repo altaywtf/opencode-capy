@@ -1,5 +1,6 @@
 import plugin from "@opencode/plugin"
-import { createSync, type Shown } from "./sync"
+import { addSettings } from "./settings"
+import { createSync, DEFAULTS, type Org, type Settings, type Shown } from "./sync"
 
 const REFRESH_SECONDS = 30
 const LOCAL = Object.freeze({ server: "local" })
@@ -8,10 +9,14 @@ export default plugin.defineWindow((ctx) => {
   const Server = ctx.GetService("Server")
   const Tabs = ctx.GetService("Tabs")
   const Toast = ctx.GetService("Toast")
-  const store = ctx.GetService("Store").Value<Shown>("shown", {})
+  const Store = ctx.GetService("Store")
+  const store = Store.Value<Shown>("shown", {})
+  const saved = Store.Value<Partial<Settings>>("settings", {})
+  const orgs = Store.Memory<Array<Org>>("orgs", [])
+  const settings = (): Settings => ({ ...DEFAULTS, ...saved.Get() })
   let reported = ""
 
-  const sync = createSync({
+  const { sync, syncAgain } = createSync({
     async call(method, input) {
       const res = await Server.RpcAsync("capy", method, input, { ...LOCAL, timeout: 60 })
 
@@ -38,12 +43,13 @@ export default plugin.defineWindow((ctx) => {
       ),
     openTab: (sessionId, focus) => Tabs.Open({ ...LOCAL, sessionId, focus }),
     shown: { get: () => store.Get(), set: (value) => store.Set(value) },
-    settings: () => ({ groupBy: "project" }),
+    settings,
+    listed: (value) => orgs.Set(value),
   })
 
-  const refresh = async () => {
+  const refresh = async (run = sync) => {
     try {
-      await sync()
+      await run()
       reported = ""
     } catch (cause) {
       const message = (cause as Error).message
@@ -54,6 +60,15 @@ export default plugin.defineWindow((ctx) => {
       reported = message
     }
   }
+
+  addSettings(ctx, {
+    read: settings,
+    orgs: () => orgs.Get(),
+    change(value) {
+      saved.Set(value)
+      task.spawn(() => refresh(syncAgain))
+    },
+  })
 
   ctx.AddCommand({ id: "refresh", title: "Capy: Sync threads", run: () => refresh() })
 

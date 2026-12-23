@@ -30,10 +30,10 @@ export function seed(capy: FakeCapy) {
   capy.entry("jam_01PLAIN", { source: "assistant", text: "Two pages are stale." })
 }
 
-export async function startWorld() {
-  const capy = new FakeCapy("capy_fake", "Frontend")
+export async function startWorld(...others: Array<FakeCapy>) {
+  const capy = new FakeCapy("capy_fake", "Demo", ["Frontend", "Internal"])
   seed(capy)
-  const service = await serveCapy(capy)
+  const service = await serveCapy(capy, ...others)
 
   const opencode = await startOpenCode(service.url).catch(async (cause: unknown) => {
     await service.stop()
@@ -59,6 +59,10 @@ export async function startWorld() {
           part.type === "text" ? `reply: ${part.text}` : `tool: ${part.name}`,
         )
       }),
+    lastReply: async (id: string) =>
+      (await opencode.messages(id))
+        .flatMap((message) => (message.type === "assistant" ? (message.content ?? []) : []))
+        .findLast((part) => part.type === "text")?.text,
     lastError: async (id: string) =>
       eventually(
         "an error",

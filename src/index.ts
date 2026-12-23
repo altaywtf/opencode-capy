@@ -1,13 +1,11 @@
 import { basename, dirname } from "node:path"
-import { Integration, Model, Plugin, Provider } from "@opencode/plugin"
-import { type Catalog, type Client, createClient } from "./capy.ts"
-import { capyOf, createMirror, LIBRARY, PROVIDER, sourceOf, type View } from "./mirror.ts"
+import { Model, Plugin, Provider } from "@opencode/plugin"
+import { capyOf, createMirror, LIBRARY, sourceOf, type View } from "./mirror.ts"
+import { INTEGRATION, PROVIDER } from "./orgs.ts"
 import { type Outgoing, runTurn, type Turn } from "./provider.ts"
 import { CapyRpc } from "./rpc.ts"
 import { runtimeModel } from "./runtime.ts"
 import type { Synced } from "./state.ts"
-
-const NO_MODELS: Catalog = { items: [], default: { modelId: "" } }
 
 const reported =
   (run: (input: unknown) => Promise<Record<string, unknown>>) =>
@@ -34,23 +32,10 @@ export default Plugin.define({
       editor.method.update({ integrationID: PROVIDER, method: { type: "env", names: ["CAPY_API_KEY"] } })
     })
 
-    const client = async (): Promise<Client> => {
-      const connection = await ctx.integration.connection.active(PROVIDER)
-      const credential = connection ? await ctx.integration.connection.resolve(connection) : undefined
-      const key = credential?.type === "key" ? credential.key : undefined
-
-      if (!key) {
-        throw new Error("Capy is not connected. Run /connect and choose Capy.")
-      }
-      return createClient({ key, baseURL: process.env.CAPY_BASE_URL ?? "https://api.capy.ai/api/v1" })
-    }
-
-    const mirror = createMirror(ctx, client)
+    const mirror = createMirror(ctx)
 
     if (basename(dirname(ctx.location.directory)) === basename(LIBRARY)) {
-      const { items } = await mirror
-        .catalog()
-        .catch(async () => ((await ctx.storage.get("catalog")) as Catalog | undefined) ?? NO_MODELS)
+      const items = await mirror.modelsFor(basename(ctx.location.directory))
 
       await ctx.provider.transform((editor) => {
         for (const { provider } of editor.list()) {
@@ -59,7 +44,7 @@ export default Plugin.define({
         editor.add({
           info: {
             ...Provider.Info.empty(PROVIDER),
-            integrationID: Integration.ID.make(PROVIDER),
+            integrationID: INTEGRATION,
             name: "Capy",
             activation: "auto",
             package: "aisdk:capy",
@@ -137,6 +122,7 @@ export default Plugin.define({
         if (!messages.length && !follow && source.kind === "subagent") {
           throw new Error("Capy subagents are read-only. Write to the main thread instead.")
         }
+        await mirror.host.client(source)
         const { id, variant } = event.model
 
         const turn: Turn = messages.length
@@ -164,16 +150,12 @@ export default Plugin.define({
     const loaded = new Map<string, Synced>()
     await ctx.rpc.register(CapyRpc, {
       sync: reported(async (input) => {
-        if (!(await ctx.integration.connection.active(PROVIDER))) {
-          return { connected: false, steps: [] }
+        const { open, hidden, ...view } = input as Omit<View, "open" | "hidden"> & {
+          open: Array<string>
+          hidden: Array<string>
         }
-        const {
-          open,
-          active,
-          groupBy = "project",
-        } = input as { open: Array<string>; active?: string; groupBy?: View["groupBy"] }
 
-        return { connected: true, steps: await mirror.sync({ open: new Set(open), active, groupBy }) }
+        return mirror.sync({ ...view, open: new Set(open), hidden: new Set(hidden) })
       }),
       transcript: reported(async (input) => {
         const id = idOf(input)
