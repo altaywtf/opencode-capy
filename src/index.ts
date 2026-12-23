@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto"
 import { basename, dirname } from "node:path"
 import { Model, Plugin, Provider } from "@opencode/plugin"
-import { hideLocalTools } from "./hide.ts"
 import { canStart, capyOf, createMirror, LIBRARY, sourceOf, type View } from "./mirror.ts"
+import type { Upload } from "./capy.ts"
 import { INTEGRATION, PROVIDER } from "./orgs.ts"
-import { type Outgoing, runTurn, type Turn } from "./provider.ts"
+import { type Outgoing, runTurn, stopRun, type Turn } from "./provider.ts"
 import { CapyRpc } from "./rpc.ts"
 import { runtimeModel } from "./runtime.ts"
 import { loadSessions } from "./sessions.ts"
 import type { Synced } from "./state.ts"
+import { nameSkills, offerCapyTools } from "./tools.ts"
 
 const reported =
   (run: (input: unknown) => Promise<Record<string, unknown>>) =>
@@ -24,9 +25,22 @@ const idOf = (input: unknown) => {
   return id
 }
 
-type Typed = Map<string, { text: string; files?: ReadonlyArray<unknown> }>
+type Attached = { mime: string; name?: string; data?: string }
+
+type Typed = Map<string, { text: string; files?: ReadonlyArray<Attached> }>
 
 const NOTHING_TYPED: { typed: Typed; failed: Set<string> } = { typed: new Map(), failed: new Set() }
+
+const uploadOf = ({ data, mime, name }: Attached, index: number): Upload => {
+  if (data === undefined || mime === "application/x-directory") {
+    throw new Error(`Your message was not sent. ${name ?? "An attachment"} can't be sent to Capy.`)
+  }
+  return {
+    name: name ?? `attachment-${index + 1}`,
+    mediaType: mime,
+    base64: data,
+  }
+}
 
 const viewOf = (input: unknown): View => {
   const { open, hidden, ...view } = input as Omit<View, "open" | "hidden"> & {
@@ -50,10 +64,12 @@ export default Plugin.define({
 
     await loadSessions(ctx)
     const mirror = createMirror(ctx)
+    let stopReloading: (() => void) | undefined
 
     if (basename(dirname(ctx.location.directory)) === basename(LIBRARY)) {
-      await hideLocalTools(ctx)
-      const items = await mirror.modelsFor(basename(ctx.location.directory))
+      const folder = basename(ctx.location.directory)
+      stopReloading = mirror.onChecked(await offerCapyTools(ctx, () => mirror.skillsFor(folder)))
+      const items = await mirror.modelsFor(folder)
 
       await ctx.provider.transform((editor) => {
         for (const { provider } of editor.list()) {
@@ -76,7 +92,7 @@ export default Plugin.define({
               name,
               variants:
                 reasoningModes.length > 1 ? reasoningModes.map((mode) => ({ id: Model.VariantID.make(mode) })) : [],
-              capabilities: { ...base.capabilities, tools: false, input: ["text"] },
+              capabilities: { ...base.capabilities, tools: false, input: ["text", "image", "pdf", "audio", "video"] },
               limit: { ...base.limit, context: 100_000_000, output: 1_000_000 },
             }
           }),
@@ -110,7 +126,7 @@ export default Plugin.define({
         provider: PROVIDER,
         modelId,
         turnKey: "capyTurn",
-        run: (turn, signal) => runTurn(mirror.host, turn, signal),
+        run: (turn) => runTurn(mirror.host, turn),
       })
 
     await ctx.aisdk.hook("sdk", (event) => {
@@ -129,6 +145,12 @@ export default Plugin.define({
 
       if (!(sourceOf(session)?.kind === "thread" || canStart(session)) || capyOf(event.metadata).follow) {
         return
+      }
+      const { skills } = event.prompt
+
+      if (skills?.length) {
+        event.prompt.text = nameSkills(event.prompt.text, skills)
+        event.prompt.skills = undefined
       }
       event.metadata = { ...event.metadata, capy: { ...capyOf(event.metadata), clientKey: event.messageID } }
     })
@@ -157,10 +179,7 @@ export default Plugin.define({
           if (!message) {
             throw new Error("Your message was not sent. OpenCode lost its text, so type it again.")
           }
-          if (message.files?.length) {
-            throw new Error("Attachments don't reach Capy yet. Send text only.")
-          }
-          return { clientKey, text: message.text }
+          return { clientKey, text: message.text, files: (message.files ?? []).map(uploadOf) }
         })
 
         if (!messages.length && !follow && source?.kind === "subagent") {
@@ -173,6 +192,9 @@ export default Plugin.define({
 
         const turnOf = (): Turn => {
           if (messages.length && opens) {
+            if (messages[0].files.length) {
+              throw new Error("Your message was not sent. Capy takes attachments only after a thread's first message.")
+            }
             return { kind: "start", sessionID: event.sessionID, messages, choice }
           }
           if (!source) {
@@ -201,12 +223,27 @@ export default Plugin.define({
       { providerID: PROVIDER },
     )
 
+    const watchStops = async () => {
+      for await (const { data } of ctx.event.subscribe({ types: ["session.execution.interrupted"] })) {
+        if (data.reason === "user") {
+          void stopRun(mirror.host, data.sessionID).catch((cause: unknown) =>
+            console.error("Couldn't stop the Capy run", cause),
+          )
+        } else {
+          mirror.host.runs.delete(data.sessionID)
+        }
+      }
+    }
+    void watchStops().catch((cause: unknown) => console.error("Stop no longer reaches Capy", cause))
+    void mirror.watchAnswers().catch((cause: unknown) => console.error("Couldn't send an answer to Capy", cause))
+
     const loaded = new Map<string, Synced>()
     await ctx.rpc.register(CapyRpc, {
       sync: reported(async (input) => {
         return mirror.sync(viewOf(input))
       }),
       arrange: reported(async (input) => mirror.arrange(viewOf(input))),
+      check: reported(async (input) => mirror.check((input as { project: string }).project)),
       icon: reported(async () => mirror.icon()),
       transcript: reported(async (input) => {
         const id = idOf(input)
@@ -227,5 +264,7 @@ export default Plugin.define({
         return mirror.imported(id, synced)
       }),
     })
+
+    return () => stopReloading?.()
   },
 })

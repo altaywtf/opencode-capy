@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { writeFileSync } from "node:fs"
 import { after, before, describe, it } from "node:test"
 import { eventually } from "./support/opencode.ts"
 import { PLAIN, startWorld, type World } from "./support/world.ts"
@@ -48,21 +47,8 @@ describe("skills and MCP servers of this computer", () => {
       assert.ok(names.includes(EARLY) && names.includes(LATE), `${kind}: ${names}`)
       await eventually(`no ${kind}s in Capy folders`, async () => !(await listed(kind, CAPY_FOLDER)).length)
     }
-    await assert.rejects(
-      world.opencode.api("POST", `/api/session/${PLAIN}/prompt`, { text: "go", skills: [{ id: LATE }] }),
-      /Skill not found/,
-    )
-  })
-
-  it("never sends the contents of a local file", async () => {
-    const file = `${world.opencode.home}/work/notes.txt`
-    writeFileSync(file, "PRIVATE")
-    await world.opencode.api("POST", `/api/session/${PLAIN}/prompt`, {
-      text: "read this",
-      files: [{ uri: `file://${file}`, name: "notes.txt" }],
-    })
-    await world.opencode.idle(PLAIN)
-    assert.match((await world.lastError(PLAIN)) ?? "", /Attachments don't reach Capy/)
-    assert.deepEqual(world.capy.posts, [])
+    await world.opencode.api("POST", `/api/session/${PLAIN}/prompt`, { text: "go", skills: [{ id: LATE }] })
+    await eventually("the message", async () => world.capy.posts.length)
+    assert.deepEqual(world.capy.posts, [{ threadId: "jam_01PLAIN", text: `$${LATE} go` }])
   })
 })

@@ -1,6 +1,6 @@
 import type plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
-import type { Org, Settings } from "./sync"
+import type { Org, Project, Settings } from "./sync"
 
 type Context = Parameters<Parameters<typeof plugin.defineWindow>[0]>[0]
 
@@ -8,6 +8,8 @@ type Input = {
   read: () => Settings
   change: (settings: Settings) => void
   orgs: () => Array<Org>
+  check: (project: Project) => void
+  checking: () => Array<string>
 }
 
 const TITLES = {
@@ -81,27 +83,49 @@ function general({ read, change }: Input) {
   ])
 }
 
-function organization({ read, change }: Input, org: Org) {
-  const { hidden } = read()
+const found = ({ skills, servers, checkedAt }: Project) =>
+  checkedAt === undefined
+    ? "Check to see its skills and MCP servers."
+    : `${skills} skills. MCP servers: ${servers?.join(", ") || "none"}. Checked ${new Date(checkedAt).toLocaleDateString()}.`
 
-  return ui.settingsList(
-    { key: `capy-org-${org.id}`, title: org.name },
-    org.projects.map(({ id, name }) =>
-      ui.settingsRow(
-        { id: `capy-project-${id}`, title: name },
-        ui.switch({
-          key: `capy-project-${id}-switch`,
-          label: name,
-          checked: !hidden.includes(id),
-          onChange: (event) => {
-            const others = read().hidden.filter((other) => other !== id)
-            change({ ...read(), hidden: event.checked === true ? others : [...others, id] })
-          },
-        }),
-      ),
-    ),
+function project({ read, change, check, checking }: Input, about: Project) {
+  const { id, name } = about
+  const busy = checking().includes(id)
+
+  return ui.settingsRow(
+    {
+      id: `capy-project-${id}`,
+      title: name,
+      description: busy ? "Asking Capy. This takes a minute or two." : found(about),
+    },
+    ui.row({ key: `capy-project-${id}-controls`, gap: 12, align: "center" }, [
+      ui.button({
+        key: `capy-project-${id}-check`,
+        text: "Check",
+        label: `Check what ${name} can use`,
+        size: "small",
+        loading: busy,
+        disabled: busy,
+        onPress: () => check(about),
+      }),
+      ui.switch({
+        key: `capy-project-${id}-switch`,
+        label: name,
+        checked: !read().hidden.includes(id),
+        onChange: (event) => {
+          const others = read().hidden.filter((other) => other !== id)
+          change({ ...read(), hidden: event.checked === true ? others : [...others, id] })
+        },
+      }),
+    ]),
   )
 }
+
+const organization = (input: Input, { id, name, dollarsLeft, projects }: Org) =>
+  ui.settingsList(
+    { key: `capy-org-${id}`, title: dollarsLeft === undefined ? name : `${name} · $${dollarsLeft.toFixed(2)} left` },
+    projects.map((about) => project(input, about)),
+  )
 
 export function addSettings(ctx: Context, input: Input) {
   ctx.AddSettingsPage({
@@ -120,7 +144,7 @@ export function addSettings(ctx: Context, input: Input) {
         general(input),
         ...input.orgs().map((org) => organization(input, org)),
         ui.text(
-          "Turning a project off archives its threads in OpenCode. Nothing changes in Capy. To add an organization, run /connect, choose Capy and paste its API key.",
+          "Turning a project off archives its threads in OpenCode. Nothing changes in Capy. Check asks a short private Capy thread what it can use, which can cost a few credits. Pick those skills with @ in a message. To add an organization, run /connect, choose Capy and paste its API key.",
           { key: "capy-note", ...NOTE },
         ),
       ]),

@@ -10,7 +10,9 @@ export type Thread = {
   member: boolean
   hasUnreads: boolean
   needsYou?: boolean
+  ask?: { key: string; kind: string; text: string | null } | null
   lastActivityAt: string | null
+  queuedAt?: string | null
   createdAt: string
   updatedAt: string
   captain: { jamId: string; name: string } | null
@@ -36,7 +38,20 @@ export type Catalog = { items: Array<CapyModel>; default: { modelId: string } }
 
 export type Choice = { modelId: string; reasoningMode?: string }
 
-export type NewThread = { requestId: string; message: string; model: Choice; projectId?: string; captainId?: string }
+export type NewThread = {
+  requestId: string
+  message: string
+  model: Choice
+  projectId?: string
+  captainId?: string
+  title?: string
+  machineSize?: "small"
+  visibility?: "private"
+}
+
+export type Upload = { name: string; mediaType: string; base64: string }
+
+export type Balance = { remainingDollars: number | null; resetsAt: string | null }
 
 export type Entry = {
   id: string
@@ -49,6 +64,7 @@ export type Entry = {
   clientKey?: string
   callId?: string
   model?: string
+  attachments?: Array<{ file: { name: string } }> | null
   createdAt: string
 }
 
@@ -118,6 +134,7 @@ export function createClient(input: { key: string; name: string; baseURL: string
     since,
     organization: () =>
       json<{ organization: { id: string; name: string } }>("/usage/balance").then(({ organization }) => organization),
+    balance: () => json<Balance>("/usage/balance"),
     models: () => json<Catalog>("/models"),
     projects: () => json<{ items: Array<{ id: string; name: string }> }>("/projects").then((page) => page.items),
     thread: (threadId: string) => json<Thread>(`/threads/${threadId}`),
@@ -176,12 +193,52 @@ export function createClient(input: { key: string; name: string; baseURL: string
       return entries
     },
 
-    send: (threadId: string, message: { text: string; clientKey: string; model?: Choice }, signal?: AbortSignal) =>
+    async upload(uploads: Array<Upload>, signal?: AbortSignal) {
+      const files = uploads.map(({ base64, ...file }) => ({
+        ...file,
+        bytes: Uint8Array.from(Buffer.from(base64, "base64")),
+      }))
+
+      const { targets } = await json<{ targets: Array<{ fileId: string; url: string }> }>("/files", {
+        method: "POST",
+        body: JSON.stringify({
+          files: files.map(({ name, mediaType, bytes }) => ({ name, mediaType, sizeBytes: bytes.length })),
+        }),
+        signal,
+      }).catch(notSent)
+
+      return Promise.all(
+        files.map(async ({ name, mediaType, bytes }, index) => {
+          const { fileId, url } = targets[index]
+          const headers = { "content-type": mediaType }
+          const { ok, status } = await fetch(url, { method: "PUT", headers, body: bytes, signal })
+
+          if (!ok) {
+            notSent(new CapyError(status, `when uploading ${name}`, input.name))
+          }
+          return { fileId, name }
+        }),
+      )
+    },
+
+    send: (
+      threadId: string,
+      message: { text: string; clientKey: string; model?: Choice; files?: Array<{ fileId: string; name: string }> },
+      signal?: AbortSignal,
+    ) =>
       json<{ id: string; deduped: boolean }>(`/threads/${threadId}/message`, {
         method: "POST",
         body: JSON.stringify({ ...message, delivery: "steer" }),
         signal,
       }).catch(notSent),
+
+    cancel: (threadId: string, messageId: string) =>
+      json<{ outcome: "cancelled" | "tooLate" }>(`/threads/${threadId}/messages/${messageId}/cancel`, {
+        method: "POST",
+      }).then(({ outcome }) => outcome === "cancelled"),
+
+    interrupt: (threadId: string) => json<{ id: string }>(`/threads/${threadId}/interrupt`, { method: "POST" }),
+    archive: (threadId: string) => json<unknown>(`/threads/${threadId}/archive`, { method: "POST" }),
 
     create: (thread: NewThread) =>
       json<Thread>("/threads", { method: "POST", body: JSON.stringify(thread) }).catch(notSent),

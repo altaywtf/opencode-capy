@@ -1,6 +1,6 @@
 {
   "name": "opencode-capy",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "description": "Capy threads as OpenCode sessions",
   "license": "MIT",
@@ -20,6 +20,7 @@
     "fix": "oxlint --fix && oxfmt .",
     "test": "node --test --test-timeout=60000 --test-force-exit \"test/*.test.ts\"",
     "test:live": "node --test --test-timeout=120000 --test-force-exit test/live/live.test.ts",
+    "test:live:write": "node --test --test-timeout=300000 --test-force-exit test/live/write.test.ts",
     "look": "node test/look.ts",
     "verify": "pnpm typecheck && pnpm lint && pnpm test",
     "install:app": "node scripts/install.ts"

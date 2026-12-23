@@ -29,6 +29,15 @@ export const CapyRpc = Rpc.define({
   methods: {
     sync: { input: view, output: anyObject },
     arrange: { input: view, output: anyObject },
+    check: {
+      input: {
+        type: "object",
+        properties: { project: { type: "string" } },
+        required: ["project"],
+        additionalProperties: false,
+      },
+      output: anyObject,
+    },
     icon: { input: { type: "object", additionalProperties: false }, output: anyObject },
     transcript: { input: idInput, output: anyObject },
     imported: { input: idInput, output: anyObject },

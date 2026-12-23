@@ -55,6 +55,12 @@ export const linkRow = (link: Link, live: boolean): ToolRow => ({
 
 const RELATIONS: Record<string, string> = { captain: "Captain", parent: "Parent thread", ancestor: "Parent thread" }
 
+export function attachedNote({ attachments }: Entry) {
+  const names = (attachments ?? []).map(({ file }) => file.name)
+
+  return names.length ? `\n\n_Attached in Capy: ${names.join(", ")}_` : ""
+}
+
 export function userText(entry: Entry, named: boolean, titles: Map<string, string>) {
   const from = entry.sender
     ? (titles.get(entry.sender.id) ?? RELATIONS[entry.sender.relation] ?? "Another thread")
@@ -62,7 +68,7 @@ export function userText(entry: Entry, named: boolean, titles: Map<string, strin
       ? entry.authorName
       : undefined
 
-  return from ? `**${from}:** ${entry.text}` : entry.text
+  return `${from ? `**${from}:** ` : ""}${entry.text}${attachedNote(entry)}`
 }
 
 type Content =
@@ -99,8 +105,9 @@ export function toMessages(input: {
   links: Array<Link>
   model: { id: string; providerID: string }
   titles: Map<string, string>
+  note?: string
 }): Array<ImportedMessage> {
-  const { owner, entries, model, titles } = input
+  const { owner, entries, model, titles, note } = input
   const authors = new Set(
     entries.flatMap((entry) => (entry.source === "user" && entry.authorName ? [entry.authorName] : [])),
   )
@@ -172,7 +179,7 @@ export function toMessages(input: {
     }
     if (entry.source === "assistant") {
       const message = reply(entry.id, at)
-      message.content.push({ type: "text", text: entry.text })
+      message.content.push({ type: "text", text: `${entry.text}${attachedNote(entry)}` })
 
       if (entry.model) {
         message.model.id = entry.model
@@ -182,5 +189,8 @@ export function toMessages(input: {
 
   addLinks()
 
+  if (note) {
+    reply("note", Date.parse(entries.at(-1)?.createdAt ?? "") || Date.now()).content.push({ type: "text", text: note })
+  }
   return messages
 }

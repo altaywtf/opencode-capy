@@ -1,6 +1,6 @@
 import plugin from "@opencode/plugin"
 import { addSettings } from "./settings"
-import { createSync, DEFAULTS, type Org, type Settings, type Shown } from "./sync"
+import { createSync, DEFAULTS, type Org, type Project, type Settings, type Shown } from "./sync"
 
 const REFRESH_SECONDS = 30
 const LOCAL = Object.freeze({ server: "local" })
@@ -13,6 +13,7 @@ export default plugin.defineWindow((ctx) => {
   const store = Store.Value<Shown>("shown", {})
   const saved = Store.Value<Partial<Settings>>("settings", {})
   const orgs = Store.Memory<Array<Org>>("orgs", [])
+  const checking = Store.Memory<Array<string>>("checking", [])
   const settings = (): Settings => ({ ...DEFAULTS, ...saved.Get() })
   let reported = ""
 
@@ -25,20 +26,22 @@ export default plugin.defineWindow((ctx) => {
     return (res.json ?? {}) as Record<string, unknown>
   }
 
+  const call = async (method: string, input: Record<string, unknown>) => {
+    const res = await Server.RpcAsync("capy", method, input, { ...LOCAL, timeout: 60 })
+
+    if (!res.ok) {
+      throw new Error(res.json?.message ?? res.error ?? `Request failed (${res.status})`)
+    }
+    const output = res.json?.output ?? {}
+
+    if (output.error) {
+      throw new Error(output.error)
+    }
+    return output
+  }
+
   const { sync, settingsChanged } = createSync({
-    async call(method, input) {
-      const res = await Server.RpcAsync("capy", method, input, { ...LOCAL, timeout: 60 })
-
-      if (!res.ok) {
-        throw new Error(res.json?.message ?? res.error ?? `Request failed (${res.status})`)
-      }
-      const output = res.json?.output ?? {}
-
-      if (output.error) {
-        throw new Error(output.error)
-      }
-      return output
-    },
+    call,
     get: (path) => ask("GET", path),
     async request(method, path, body) {
       await ask(method, path, body)
@@ -67,7 +70,25 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
+  const check = async ({ id, name }: Project) => {
+    if (checking.Get().includes(id)) {
+      return
+    }
+    checking.Set([...checking.Get(), id])
+
+    try {
+      while (!(await call("check", { project: id })).done) {}
+      await refresh()
+    } catch (cause) {
+      Toast.Error(`Couldn't check ${name}`, (cause as Error).message)
+    } finally {
+      checking.Set(checking.Get().filter((other) => other !== id))
+    }
+  }
+
   addSettings(ctx, {
+    checking: () => checking.Get(),
+    check: (project) => task.spawn(() => check(project)),
     read: settings,
     orgs: () => orgs.Get(),
     change(value) {

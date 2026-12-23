@@ -5,7 +5,7 @@ import { parseArgs } from "node:util"
 import { FakeCapy } from "./support/fake-capy.ts"
 import { startWorld } from "./support/world.ts"
 
-const APP = "/Applications/OpenCode.app/Contents/MacOS/OpenCode"
+const APP = process.platform === "darwin" ? "/Applications/OpenCode.app/Contents/MacOS/OpenCode" : "/usr/bin/opencode"
 
 const GROUP_BY_PROJECT = [
   { t: 8, key: "navigation-view" },
@@ -18,6 +18,7 @@ const { values, positionals } = parseArgs({
   options: {
     taps: { type: "string", default: "[]" },
     at: { type: "string", default: "20" },
+    scale: { type: "string", default: "1" },
     text: { type: "boolean" },
   },
 })
@@ -33,6 +34,12 @@ acme.add("jam_01ACME", "Acme launch page")
 acme.entry("jam_01ACME", { source: "user", text: "Draft the launch page" })
 
 const world = await startWorld(acme)
+world.capy.balance = 42.5
+world.capy.abilities = JSON.stringify({
+  skills: { deploy: "Deploys the app to staging or production.", "verify-players": "Checks the video players." },
+  servers: ["notion", "sentry"],
+})
+world.capy.ask("jam_01PLAIN", "conversation", "Two pages are stale. Delete them, or update them first?")
 
 try {
   await world.opencode.connect(acme.key, "Acme")
@@ -43,6 +50,10 @@ try {
   const args = ["--live", "--server", base, "--plugin-dir", join(import.meta.dirname, "../gui"), "--realtime"]
   args.push("--tab-layout", "vertical", "--theme", "dark", "--size", "1300x820")
   args.push("--script", script, "--snap", resolve(output), "--tree", tree, "--at", values.at)
+
+  if (process.platform === "linux") {
+    args.push("--fps", "6", "--scale", values.scale)
+  }
   const app = spawn(APP, args, { env, stdio: "ignore", timeout: (Number(values.at) + 60) * 1000 })
   const code = await new Promise((done) => app.on("exit", done))
 

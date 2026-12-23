@@ -1,10 +1,14 @@
+import { randomUUID } from "node:crypto"
 import { mkdir, readFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { Model } from "@opencode/plugin"
-import type { Catalog, CapyModel, Client, Source, Subagent, Thread } from "./capy.ts"
+import { type Abilities, askAbilities, isCheck, smallModel } from "./abilities.ts"
+import { createAsks, type OpenAsks } from "./asks.ts"
+import type { Balance, Catalog, CapyModel, Client, Source, Subagent, Thread } from "./capy.ts"
 import { type Context, createOrgs, messageOf, type Org, PROVIDER } from "./orgs.ts"
-import type { Host } from "./provider.ts"
+import type { Host, Run } from "./provider.ts"
 import { adopt, sessionIDOf } from "./sessions.ts"
 import { type Follow, type Position, positionOf, segmentsOf, type Synced, unseen } from "./state.ts"
 import { type Link, toMessages, userText } from "./transcript.ts"
@@ -14,13 +18,15 @@ export const LIBRARY = join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local
 const HISTORY = 300
 const RECENT_SUBAGENTS = 8
 const CLAIM_MS = 60_000
+const BALANCE_MS = 10 * 60_000
+const CHECK_WAIT_MS = 40_000
 const CONTINUED = "Continued in Capy"
 const EVERYTHING = ruleOf({ hidden: new Set(), crew: true })
 
 type CapyMetadata = { threadId?: string; openedBy?: string; subagentId?: string; clientKey?: string; follow?: Follow }
 
 export type Shared = {
-  following: Set<string>
+  runs: Map<string, Run>
   claims: Map<string, number>
   titles: Map<string, string>
   projects: Map<string, { name: string; org: string }>
@@ -32,17 +38,21 @@ export type Shared = {
   known: Map<string, { org: Org; thread: Thread }>
   arranged: number
   starting: Set<string>
+  asks: OpenAsks
+  checks: Map<string, Promise<Abilities>>
+  balances: Map<string, { at: number; balance: Balance | undefined }>
+  checked: Set<() => Promise<void>>
 }
 
 type Folders = Record<string, { folder: string; owner: string; org: string }>
 
-const SHARED = Symbol.for("opencode-capy.shared.v6")
+const SHARED = Symbol.for("opencode-capy.shared.v8")
 
 export const shared = (): Shared => {
   const host = globalThis as { [SHARED]?: Shared }
 
   return (host[SHARED] ??= {
-    following: new Set(),
+    runs: new Map(),
     claims: new Map(),
     titles: new Map(),
     projects: new Map(),
@@ -53,6 +63,10 @@ export const shared = (): Shared => {
     known: new Map(),
     arranged: 0,
     starting: new Set(),
+    asks: new Map(),
+    checks: new Map(),
+    balances: new Map(),
+    checked: new Set(),
   })
 }
 
@@ -196,14 +210,16 @@ const stepOf = (thread: Thread, view: View) => {
 }
 
 export function createMirror(ctx: Context) {
-  const { following, claims, titles, projects, identities, catalogs, waiting, spawned, known, starting } = shared()
+  const { runs, claims, titles, projects, identities, catalogs, waiting, spawned, known, starting } = shared()
+  const { asks: openAsks, checks, checked, balances } = shared()
+  const asks = createAsks(ctx, openAsks)
   const organizations = createOrgs(ctx, identities)
   const plans = new Map<string, Plan>()
 
   const syncedOf = async (id: string) => (await ctx.storage.get(`mirror:${id}`)) as Synced | undefined
   const remember = (id: string, synced: Synced) => ctx.storage.set(`mirror:${id}`, synced)
   const linkedOf = async (id: string) => ((await ctx.storage.get(`linked:${id}`)) as Array<string> | undefined) ?? []
-  const busy = (id: string) => following.has(id) || (claims.get(id) ?? 0) > Date.now()
+  const busy = (id: string) => runs.has(sessionIDOf(id)) || (claims.get(id) ?? 0) > Date.now()
 
   const syncedIn = async (org: Org, id: string) => {
     const synced = await syncedOf(id)
@@ -245,6 +261,37 @@ export function createMirror(ctx: Context) {
     await ctx.storage.set(`catalog:${org.id}`, catalog)
 
     return catalog
+  }
+
+  const abilitiesOf = async (projectId: string) =>
+    (await ctx.storage.get(`abilities:${projectId}`)) as Abilities | undefined
+
+  const balanceOf = async (org: Org) => {
+    const known = balances.get(org.id)
+
+    if (known && known.at > Date.now() - BALANCE_MS) {
+      return known.balance
+    }
+    const balance = await org.client.balance().catch(() => undefined)
+    balances.set(org.id, { at: Date.now(), balance })
+
+    return balance
+  }
+
+  const check = async (projectId: string): Promise<Abilities> => {
+    const { orgs, problems } = await organizations.list()
+    const org = orgs.find(({ id }) => id === projects.get(projectId)?.org)
+
+    if (!org) {
+      throw new Error(problems[0] ?? "This project's Capy organization is not connected. Run /connect and choose Capy.")
+    }
+    const models = await catalogOf(org)
+    const model = smallModel(models.items, models.default.modelId)
+    const abilities = await askAbilities(org.client, { projectId, requestId: randomUUID(), model })
+    await ctx.storage.set(`abilities:${projectId}`, abilities)
+    await Promise.all([...checked].map((reload) => reload().catch((cause: unknown) => console.error(cause))))
+
+    return abilities
   }
 
   const foldersOf = async (): Promise<Folders> => {
@@ -325,7 +372,15 @@ export function createMirror(ctx: Context) {
     client,
     start,
     titles,
-    following,
+    runs,
+    async keep(source, position) {
+      const synced = await syncedOf(source.id)
+
+      if (synced) {
+        await remember(source.id, { ...synced, ...position })
+      }
+      claims.delete(source.id)
+    },
     links: {
       waiting: (sourceId) => waiting.get(sourceId) ?? [],
       async claim(sourceId, linkId) {
@@ -344,12 +399,11 @@ export function createMirror(ctx: Context) {
       const org = await orgOf(source)
       const capy = org.client
 
-      const [synced, subject] = await Promise.all([
+      const [synced, thread] = await Promise.all([
         syncedOf(source.id),
-        source.kind === "thread"
-          ? capy.thread(source.id).then(fromThread)
-          : capy.subagent(source.id).then(fromSubagent),
+        source.kind === "thread" ? capy.thread(source.id) : undefined,
       ])
+      const subject = thread ? fromThread(thread) : fromSubagent(await capy.subagent(source.id))
 
       const { activity, title } = subject
       const model = subject.model ?? synced?.model ?? null
@@ -359,10 +413,17 @@ export function createMirror(ctx: Context) {
       }
       await remember(source.id, { ...position, activity, title, model, group: synced?.group ?? "", org: org.id })
       claims.delete(source.id)
+
+      if (!thread) {
+        return undefined
+      }
+      await asks.show(thread, await ctx.session.get({ sessionID: sessionIDOf(source.id) }))
+
+      return asks.tell(thread)
     },
   }
 
-  const append = async (capy: Client, subject: Subject, synced: Synced) => {
+  const append = async (capy: Client, subject: Subject, synced: Synced, blocked = false) => {
     const { source, activity, title, working } = subject
     const sessionID = sessionIDOf(source.id)
     const model = subject.model ?? synced.model
@@ -382,7 +443,7 @@ export function createMirror(ctx: Context) {
     const fresh = unseen(await capy.since(source, synced.after), position)
     await remember(source.id, { ...position, activity, title, model, group: synced.group, org: synced.org })
 
-    if (!fresh.length && !working) {
+    if (!fresh.length && !working && !blocked) {
       return false
     }
     for (const { users, follow } of segmentsOf(fresh, position)) {
@@ -399,11 +460,11 @@ export function createMirror(ctx: Context) {
     return true
   }
 
-  const appendOnce = async (capy: Client, subject: Subject, synced: Synced) => {
+  const appendOnce = async (capy: Client, subject: Subject, synced: Synced, blocked = false) => {
     const { id } = subject.source
     claims.set(id, Date.now() + CLAIM_MS)
 
-    const started = await append(capy, subject, synced).catch((cause: unknown) => {
+    const started = await append(capy, subject, synced, blocked).catch((cause: unknown) => {
       claims.delete(id)
       throw cause
     })
@@ -572,6 +633,10 @@ export function createMirror(ctx: Context) {
       started: all.map(({ id }) => id),
     })
 
+    if (session && !busy(thread.id)) {
+      await asks.show(thread, session)
+    }
+
     const decide = async (): Promise<Step["action"]> => {
       if (!session) {
         return "import"
@@ -596,7 +661,7 @@ export function createMirror(ctx: Context) {
         return "none"
       }
       waiting.set(thread.id, linksOf(thread.id))
-      await appendOnce(capy, subject, synced)
+      await appendOnce(capy, subject, synced, await asks.isNews(thread))
 
       return "none"
     }
@@ -655,7 +720,10 @@ export function createMirror(ctx: Context) {
 
       return threads.filter(
         (thread) =>
-          !thread.archived && shows(thread, view) && (thread.member || captains.has(thread.captain?.jamId ?? "")),
+          !thread.archived &&
+          !isCheck(thread) &&
+          shows(thread, view) &&
+          (thread.member || captains.has(thread.captain?.jamId ?? "")),
       )
     })
 
@@ -672,6 +740,41 @@ export function createMirror(ctx: Context) {
 
   return {
     host,
+
+    watchAnswers: () => asks.watch(),
+
+    onChecked(reload: () => Promise<void>) {
+      checked.add(reload)
+
+      return () => {
+        checked.delete(reload)
+      }
+    },
+
+    async skillsFor(folder: string) {
+      const claim = (await foldersOf())[folder.toLowerCase()]
+      const owner = known.get(claim?.owner ?? "")?.thread.projectId ?? claim?.owner
+
+      return (owner && (await abilitiesOf(owner))?.skills) || []
+    },
+
+    async check(projectId: string) {
+      const running = checks.get(projectId) ?? check(projectId)
+      checks.set(projectId, running)
+      const delivered = () => checks.get(projectId) === running && checks.delete(projectId)
+
+      try {
+        const abilities = await Promise.race([running, sleep(CHECK_WAIT_MS, undefined, { ref: false })])
+
+        if (abilities) {
+          delivered()
+        }
+        return { done: Boolean(abilities) }
+      } catch (cause) {
+        delivered()
+        throw cause
+      }
+    },
 
     async modelsFor(folder: string): Promise<Array<CapyModel>> {
       const claim = (await foldersOf())[folder.toLowerCase()]
@@ -737,20 +840,26 @@ export function createMirror(ctx: Context) {
         problems.push(messageOf(result.reason))
       }
 
-      return {
-        steps,
-        problems,
-        orgs: orgs
-          .map(({ id, name }) => ({
-            id,
-            name,
-            projects: [...projects]
-              .filter(([, project]) => project.org === id)
-              .map(([projectId, project]) => ({ id: projectId, name: project.name }))
-              .sort(byName),
-          }))
-          .sort(byName),
-      }
+      const listed = orgs.map(async (org) => {
+        const own = [...projects].filter(([, project]) => project.org === org.id)
+
+        const described = own.map(async ([id, { name }]) => {
+          const abilities = await abilitiesOf(id)
+          const { skills = [], servers = [], checkedAt } = abilities ?? {}
+
+          return { id, name, ...(checkedAt ? { checkedAt, skills: skills.length, servers } : {}) }
+        })
+        const balance = await balanceOf(org)
+
+        return {
+          id: org.id,
+          name: org.name,
+          ...(typeof balance?.remainingDollars === "number" ? { dollarsLeft: balance.remainingDollars } : {}),
+          projects: (await Promise.all(described)).sort(byName),
+        }
+      })
+
+      return { steps, problems, orgs: (await Promise.all(listed)).sort(byName) }
     },
 
     async transcript(id: string) {
@@ -762,6 +871,8 @@ export function createMirror(ctx: Context) {
       const { org, folder, subject, group, parentID, links, started } = plan
       const { source } = subject
       const [entries, models] = await Promise.all([org.client.latest(source, HISTORY), catalogOf(org)])
+      const thread = source.kind === "thread" ? known.get(id)?.thread : undefined
+      const note = thread && (await asks.tell(thread))
       const directory = join(LIBRARY, folder)
       await mkdir(directory, { recursive: true })
       const used = subject.model ?? entries.findLast((entry) => entry.model)?.model
@@ -786,7 +897,7 @@ export function createMirror(ctx: Context) {
               source.kind === "thread" ? { capy: { threadId: id } } : { capy: { subagentId: id }, ...quietChild(id) },
             location: { directory },
           },
-          messages: toMessages({ owner: id, entries, links, model, titles }),
+          messages: toMessages({ owner: id, entries, links, model, titles, note }),
           location: { directory },
         },
       }
@@ -805,7 +916,11 @@ export function createMirror(ctx: Context) {
         })
       }
       plans.delete(id)
+      const thread = known.get(id)?.thread
 
+      if (thread) {
+        await asks.show(thread, session)
+      }
       return {}
     },
   }

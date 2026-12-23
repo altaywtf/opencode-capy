@@ -21,7 +21,9 @@ export type Settings = {
   hidden: Array<string>
 }
 
-export type Org = { id: string; name: string; projects: Array<{ id: string; name: string }> }
+export type Project = { id: string; name: string; checkedAt?: number; skills?: number; servers?: Array<string> }
+
+export type Org = { id: string; name: string; dollarsLeft?: number; projects: Array<Project> }
 
 export const DEFAULTS: Settings = { groupBy: "project", limit: 20, openTabs: "activity", crew: true, hidden: [] }
 

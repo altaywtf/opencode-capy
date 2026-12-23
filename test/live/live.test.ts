@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { after, before, describe, it } from "node:test"
 import { openDesktop, startOpenCode, type OpenCode } from "../support/opencode.ts"
-import { readOnlyCapy } from "../support/read-only.ts"
+import { gateCapy } from "../support/gated-capy.ts"
 
 const key = process.env.CAPY_API_KEY
 
@@ -10,13 +10,13 @@ if (!key) {
 }
 
 describe("real Capy, read-only", () => {
-  let capy: Awaited<ReturnType<typeof readOnlyCapy>>
+  let capy: Awaited<ReturnType<typeof gateCapy>>
   let opencode: OpenCode
   let desktop: ReturnType<typeof openDesktop>
   let ids: Array<string> = []
 
   before(async () => {
-    capy = await readOnlyCapy("https://api.capy.ai")
+    capy = await gateCapy("https://api.capy.ai")
     opencode = await startOpenCode(`${capy.url}/api/v1`)
     await opencode.connect(key)
     desktop = openDesktop(opencode)

@@ -6,8 +6,6 @@ import { CAPTAIN, CREW, LOGS, PLAIN, startWorld, type World } from "./support/wo
 
 const said = (text: string) => `reply: You said: ${text}. CI is green.`
 
-const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-
 describe("turns", () => {
   let world: World
   before(async () => {
@@ -188,22 +186,6 @@ describe("turns", () => {
     )
   })
 
-  it("refuses an attachment without blocking the next message", async () => {
-    const before = world.capy.posts.length
-    await world.opencode.api("POST", `/api/session/${PLAIN}/prompt`, {
-      text: "with a file",
-      files: [{ uri: `data:image/png;base64,${PIXEL}`, name: "pixel.png" }],
-    })
-    await world.opencode.idle(PLAIN)
-    assert.match((await world.lastError(PLAIN)) ?? "", /Attachments don't reach Capy/)
-    await world.opencode.prompt(PLAIN, "text only")
-    await settle(PLAIN, said("text only"))
-    assert.deepEqual(
-      world.capy.posts.slice(before).map(({ text }) => text),
-      ["text only"],
-    )
-  })
-
   it("never posts from subagents, forks or other sessions", async () => {
     const before = world.capy.posts.length
     await world.opencode.prompt(LOGS, "hello subagent")
@@ -214,7 +196,7 @@ describe("turns", () => {
     assert.equal(world.capy.posts.length, before)
     assert.deepEqual(
       world.capy.posts.map(({ text }) => text),
-      ["first", "second", "spawn jam_01MINE", "accepted", "text only"],
+      ["first", "second", "spawn jam_01MINE", "accepted"],
     )
   })
 })

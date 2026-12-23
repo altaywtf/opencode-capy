@@ -5,7 +5,12 @@ import type { Entry, Frame, Subagent, Thread } from "../../src/capy.ts"
 
 type Info = Thread & Partial<Omit<Subagent, keyof Thread>>
 
-type Post = { threadId: string; text: string; model?: { modelId: string; reasoningMode?: string } }
+type Post = {
+  threadId: string
+  text: string
+  model?: { modelId: string; reasoningMode?: string }
+  files?: Array<{ fileId: string; name: string }>
+}
 
 type Listener = (frame: Frame) => void
 
@@ -17,7 +22,13 @@ type FakeThread = {
   listeners: Set<Listener>
   keys: Map<string, string>
   running: boolean
+  stopped: boolean
+  windingDown: boolean
+  queue: Array<Queued>
+  looks: number
 }
+
+type Queued = { cursor: string; pickUp: () => void }
 
 type Extra = { spawn?: string; dispatch?: string; author?: string; model?: string; hideDrafts?: boolean }
 
@@ -41,6 +52,8 @@ type Created = {
   model: { modelId: string; reasoningMode?: string }
   projectId?: string
   captainId?: string
+  title?: string
+  visibility?: string
 }
 
 export class FakeCapy {
@@ -49,6 +62,13 @@ export class FakeCapy {
   readonly projects: Map<string, string>
   models: typeof MODELS = MODELS
   scoped = false
+  readonly interrupted: Array<string> = []
+  readonly uploads = new Map<string, { name: string; mediaType: string; bytes?: Buffer }>()
+  balance: number | null = null
+  abilities: string | undefined
+  held = false
+  #queueing = false
+  #slowStop: Promise<void> | undefined
   stalled = 0
   loseNext: "create" | "stream" | undefined
   #holding: Promise<void> | undefined
@@ -91,6 +111,41 @@ export class FakeCapy {
     }
   }
 
+  holdQueue() {
+    this.#queueing = true
+
+    return () => {
+      this.#queueing = false
+      this.threads.forEach((thread) => this.#pickUp(thread))
+    }
+  }
+
+  holdStops() {
+    let open: (() => void) | undefined
+    this.#slowStop = new Promise((resolve) => {
+      open = resolve
+    })
+
+    return () => {
+      this.#slowStop = undefined
+      open?.()
+    }
+  }
+
+  #enqueue(thread: FakeThread, queued: Queued) {
+    thread.queue.push(queued)
+    thread.info.queuedAt = this.#now()
+    this.#pickUp(thread)
+  }
+
+  #pickUp(thread: FakeThread) {
+    if (this.#queueing || thread.windingDown) {
+      return
+    }
+    thread.info.queuedAt = null
+    thread.queue.splice(0).forEach(({ pickUp }) => pickUp())
+  }
+
   #now = () => new Date((this.#clock += 1000)).toISOString()
 
   get(id: string) {
@@ -127,6 +182,10 @@ export class FakeCapy {
       listeners: new Set(),
       keys: new Map(),
       running: false,
+      stopped: false,
+      windingDown: false,
+      queue: [],
+      looks: 0,
     }
 
     this.threads.set(id, thread)
@@ -134,8 +193,9 @@ export class FakeCapy {
     return thread
   }
 
-  entry(id: string, value: Partial<Entry> & Pick<Entry, "source" | "text">) {
-    const cursor = `01M${String(this.#counter++).padStart(23, "0")}`
+  #cursor = () => `01M${String(this.#counter++).padStart(23, "0")}`
+
+  entry(id: string, value: Partial<Entry> & Pick<Entry, "source" | "text">, cursor = this.#cursor()) {
     const item: Entry = { id: cursor, createdAt: this.#now(), ...value }
     this.get(id).entries.push({ cursor, item })
 
@@ -216,6 +276,7 @@ export class FakeCapy {
   *#script(id: string, text: string, extra: Extra) {
     const thread = this.get(id)
     thread.running = true
+    thread.stopped = false
     thread.info.status = "working"
     yield
     const tool = `toolu_${this.#counter}`
@@ -264,6 +325,43 @@ export class FakeCapy {
     this.#emit(thread, { event: "done", data: {} })
   }
 
+  ask(id: string, kind: string, text: string) {
+    const { info } = this.get(id)
+    info.needsYou = true
+    info.ask = { key: `ask:${text}`, kind, text }
+    info.lastActivityAt = this.#now()
+  }
+
+  #interrupt(id: string) {
+    const thread = this.get(id)
+    this.interrupted.push(id)
+
+    if (thread.running) {
+      thread.stopped = true
+      thread.windingDown = true
+      void (this.#slowStop ?? Promise.resolve()).then(() => {
+        thread.windingDown = false
+        thread.info.lastActivityAt = this.#now()
+
+        if (thread.queue.length) {
+          return this.#pickUp(thread)
+        }
+        thread.running = false
+        thread.info.status = "idle"
+        this.#emit(thread, { event: "done", data: {} })
+      })
+    }
+  }
+
+  store(id: string, bytes: Buffer) {
+    const upload = this.uploads.get(id)
+
+    if (upload) {
+      upload.bytes = bytes
+    }
+    return Boolean(upload)
+  }
+
   async handle(req: IncomingMessage, res: ServerResponse) {
     let raw = ""
 
@@ -289,7 +387,19 @@ export class FakeCapy {
     if (path === "/usage/balance") {
       return this.scoped
         ? send(403, { _tag: "capy/WholeOrgKeyRequired" })
-        : send(200, { organization: { id: `org_${this.org}`, name: this.org } })
+        : send(200, { organization: { id: `org_${this.org}`, name: this.org }, remainingDollars: this.balance })
+    }
+    if (path === "/files") {
+      const { files } = JSON.parse(raw) as { files: Array<{ name: string; mediaType: string; sizeBytes: number }> }
+
+      const targets = files.map(({ name, mediaType }) => {
+        const fileId = `file_${this.uploads.size + 1}`
+        this.uploads.set(fileId, { name, mediaType })
+
+        return { fileId, url: `http://${req.headers.host}/upload/${fileId}` }
+      })
+
+      return send(200, { targets })
     }
     if (path === "/models") {
       return send(200, this.models)
@@ -304,6 +414,19 @@ export class FakeCapy {
       })
     }
 
+    const [, holder = "", messageId] = path.match(/^\/threads\/([^/]+)\/messages\/([^/]+)\/cancel$/) ?? []
+
+    if (messageId) {
+      const { queue, info } = this.get(holder)
+      const at = queue.findIndex(({ cursor }) => cursor === messageId)
+
+      if (at >= 0) {
+        queue.splice(at, 1)
+        info.queuedAt = null
+      }
+      return send(200, { outcome: at >= 0 ? "cancelled" : "tooLate" })
+    }
+
     const [, kind, id = "", action] = path.match(/^\/(threads|subagents|captains)\/([^/]+)(?:\/(\w+))?$/) ?? []
     const thread = this.threads.get(id)
 
@@ -311,6 +434,7 @@ export class FakeCapy {
       return send(404, { _tag: "capy/ThreadNotFound", threadId: id })
     }
     if (!action) {
+      thread.looks++
       return send(200, thread.info)
     }
     if (action === "crew") {
@@ -330,6 +454,14 @@ export class FakeCapy {
 
     if (action === "message" && this.refused.has(id)) {
       return send(404, { _tag: "capy/ThreadNotFound", threadId: id })
+    }
+    if (action === "interrupt" && kind === "threads") {
+      this.#interrupt(id)
+      return send(200, { id: "receipt", deduped: false })
+    }
+    if (action === "archive" && kind === "threads") {
+      thread.info.archived = true
+      return send(200, thread.info)
     }
     if (action === "message" && kind === "threads") {
       return this.#receive(id, thread, JSON.parse(raw), send)
@@ -356,9 +488,19 @@ export class FakeCapy {
     if (!this.threads.has(id)) {
       this.created.push(body)
       const captain = body.captainId ? { jamId: body.captainId, name: this.get(body.captainId).info.title ?? "" } : null
-      this.add(id, "", { title: null, projectId: body.projectId ?? null, lastModelId: body.model.modelId, captain })
-      this.entry(id, { source: "user", text: body.message, authorName: "Altay" })
-      this.#play(id, body.message)
+      this.add(id, "", {
+        title: body.title ?? null,
+        projectId: body.projectId ?? null,
+        lastModelId: body.model.modelId,
+        captain,
+      })
+      this.#enqueue(this.get(id), {
+        cursor: "",
+        pickUp: () => {
+          this.entry(id, { source: "user", text: body.message, authorName: "Altay" })
+          this.#play(id, body.message, body.visibility === "private")
+        },
+      })
     }
     await this.#holding
 
@@ -369,12 +511,24 @@ export class FakeCapy {
     send(200, this.get(id).info)
   }
 
-  #play(id: string, text: string) {
+  #play(id: string, text: string, isCheck = false) {
     const spawn = text.match(/spawn (jam_\w+)/)?.[1]
+    const thread = this.get(id)
     const steps = this.#script(id, text, spawn ? { spawn } : {})
+
+    if (this.abilities !== undefined && isCheck) {
+      this.entry(id, { source: "assistant", text: this.abilities })
+
+      return
+    }
+    thread.stopped = false
     void (async () => {
-      while (!steps.next().done) {
+      while (!thread.stopped && !steps.next().done) {
         await tick()
+
+        while (this.held && !thread.stopped) {
+          await tick()
+        }
       }
       this.get(id).info.title ??= `About ${text}`
     })()
@@ -391,15 +545,23 @@ export class FakeCapy {
     if (earlier) {
       return send(200, { id: earlier, deduped: true })
     }
-    const { text, model } = body
-    this.posts.push({ threadId: id, text, ...(model ? { model } : {}) })
-    const { cursor } = this.entry(id, { source: "user", text, authorName: "Altay", clientKey: body.clientKey })
+    const { text, model, files } = body
+    this.posts.push({ threadId: id, text, ...(model ? { model } : {}), ...(files ? { files } : {}) })
+    thread.info.needsYou = false
+    thread.info.ask = null
+    const cursor = this.#cursor()
     thread.keys.set(body.clientKey, cursor)
 
     if (model) {
       thread.info.lastModelId = model.modelId
     }
-    this.#play(id, text)
+    this.#enqueue(thread, {
+      cursor,
+      pickUp: () => {
+        this.entry(id, { source: "user", text, authorName: "Altay", clientKey: body.clientKey }, cursor)
+        this.#play(id, text)
+      },
+    })
 
     send(200, { id: cursor, deduped: false })
   }
@@ -423,7 +585,7 @@ export class FakeCapy {
     for (const { cursor, item } of thread.entries) {
       if (cursor > after) write({ id: cursor, event: "transcript", data: item })
     }
-    if (!thread.running) {
+    if (!thread.running && !thread.queue.length) {
       return write({ event: "done", data: {} })
     }
     thread.partial.forEach(write)
@@ -434,6 +596,18 @@ export class FakeCapy {
 
 export async function serveCapy(...orgs: Array<FakeCapy>) {
   const server = createServer((req, res) => {
+    const uploadId = req.url?.match(/^\/upload\/(\w+)$/)?.[1]
+
+    if (uploadId) {
+      const chunks: Array<Buffer> = []
+      req.on("data", (chunk: Buffer) => chunks.push(chunk))
+      req.on("end", () => {
+        const stored = orgs.some((org) => org.store(uploadId, Buffer.concat(chunks)))
+        res.writeHead(stored ? 200 : 403).end()
+      })
+
+      return
+    }
     const org = orgs.find(({ key }) => req.headers.authorization === `Bearer ${key}`)
 
     if (org) {
