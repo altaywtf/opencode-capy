@@ -1,8 +1,9 @@
 {
   "name": "opencode-capy",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Capy threads as OpenCode sessions",
+  "license": "MIT",
   "files": [
     "src",
     "gui",
@@ -24,10 +25,10 @@
     "install:app": "node scripts/install.ts"
   },
   "dependencies": {
+    "@ai-sdk/provider": "3.0.19",
     "@opencode/plugin": "2.6.7"
   },
   "devDependencies": {
-    "@ai-sdk/provider": "3.0.19",
     "@opencode/cli": "2.6.7",
     "@types/node": "^24.0.0",
     "@uinaf/oxlint-config": "^1.0.6",

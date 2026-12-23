@@ -185,13 +185,13 @@ importers:
 
   .:
     dependencies:
+      '@ai-sdk/provider':
+        specifier: 3.0.19
+        version: 3.0.19
       '@opencode/plugin':
         specifier: 2.6.7
         version: 2.6.7(redis@6.4.0)
     devDependencies:
-      '@ai-sdk/provider':
-        specifier: 3.0.19
-        version: 3.0.19
       '@opencode/cli':
         specifier: 2.6.7
         version: 2.6.7

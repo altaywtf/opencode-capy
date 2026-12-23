@@ -16,7 +16,16 @@ export default plugin.defineWindow((ctx) => {
   const settings = (): Settings => ({ ...DEFAULTS, ...saved.Get() })
   let reported = ""
 
-  const { sync, syncAgain } = createSync({
+  const ask = async (method: "GET" | "POST" | "DELETE" | "PATCH", path: string, body?: unknown) => {
+    const res = await Server.RequestAsync(method, path, body, { ...LOCAL, timeout: 60 })
+
+    if (!res.ok) {
+      throw new Error(res.json?.message ?? res.error ?? `Request failed (${res.status})`)
+    }
+    return (res.json ?? {}) as Record<string, unknown>
+  }
+
+  const { sync, settingsChanged } = createSync({
     async call(method, input) {
       const res = await Server.RpcAsync("capy", method, input, { ...LOCAL, timeout: 60 })
 
@@ -30,12 +39,9 @@ export default plugin.defineWindow((ctx) => {
       }
       return output
     },
+    get: (path) => ask("GET", path),
     async request(method, path, body) {
-      const res = await Server.RequestAsync(method, path, body, { ...LOCAL, timeout: 60 })
-
-      if (!res.ok) {
-        throw new Error(res.json?.message ?? res.error ?? `Request failed (${res.status})`)
-      }
+      await ask(method, path, body)
     },
     tabs: () =>
       Tabs.List().flatMap((tab) =>
@@ -47,7 +53,7 @@ export default plugin.defineWindow((ctx) => {
     listed: (value) => orgs.Set(value),
   })
 
-  const refresh = async (run = sync) => {
+  const refresh = async (run: typeof sync | typeof settingsChanged = sync) => {
     try {
       await run()
       reported = ""
@@ -66,7 +72,7 @@ export default plugin.defineWindow((ctx) => {
     orgs: () => orgs.Get(),
     change(value) {
       saved.Set(value)
-      task.spawn(() => refresh(syncAgain))
+      task.spawn(() => refresh(settingsChanged))
     },
   })
 

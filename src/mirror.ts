@@ -28,11 +28,13 @@ export type Shared = {
   waiting: Map<string, Array<Link>>
   spawned: Set<string>
   folders?: Folders
+  known: Map<string, { org: Org; thread: Thread }>
+  arranged: number
 }
 
 type Folders = Record<string, { folder: string; owner: string; org: string }>
 
-const SHARED = Symbol.for("opencode-capy.shared.v4")
+const SHARED = Symbol.for("opencode-capy.shared.v5")
 
 export const shared = (): Shared => {
   const host = globalThis as { [SHARED]?: Shared }
@@ -46,6 +48,8 @@ export const shared = (): Shared => {
     catalogs: new Map(),
     waiting: new Map(),
     spawned: new Set(),
+    known: new Map(),
+    arranged: 0,
   })
 }
 
@@ -102,7 +106,7 @@ export type View = {
 
 type Group = { owner: string; name: string }
 
-type Hidden = { rule: string; sessions: Array<string> }
+type Session = Awaited<ReturnType<Context["session"]["get"]>>
 
 type Plan = {
   org: Org
@@ -116,11 +120,13 @@ type Plan = {
 
 export type Step = {
   id: string
+  root: string
   sessionID: string
   activity: string
   working: boolean
   wants: boolean
-  action: "import" | "replace" | "none"
+  action: "import" | "replace" | "move" | "none"
+  directory?: string
 }
 
 const modelRef = (id: string) => ({ id: Model.ID.make(id), providerID: PROVIDER })
@@ -163,8 +169,24 @@ function pick(subagents: Array<Subagent>) {
   return started.filter(({ id, status }) => status === "working" || status === "waiting" || recent.has(id))
 }
 
+const isElsewhere = (session: Session | undefined, folder: string) =>
+  Boolean(session) && basename(session!.location.directory) !== folder
+
+const stepOf = (thread: Thread, view: View) => {
+  const { activity, working } = fromThread(thread)
+
+  return {
+    id: thread.id,
+    root: thread.id,
+    sessionID: sessionIDOf(thread.id),
+    activity,
+    working,
+    wants: wants(thread, view),
+  }
+}
+
 export function createMirror(ctx: Context) {
-  const { following, claims, titles, projects, identities, catalogs, waiting, spawned } = shared()
+  const { following, claims, titles, projects, identities, catalogs, waiting, spawned, known } = shared()
   const organizations = createOrgs(ctx, identities)
   const plans = new Map<string, Plan>()
 
@@ -335,15 +357,29 @@ export function createMirror(ctx: Context) {
     }
   }
 
-  const hideAndRestore = async (org: Org, view: View) => {
-    const key = `hidden:${org.id}`
-    const rule = ruleOf(view)
-    const before = ((await ctx.storage.get(key)) as Hidden | undefined) ?? { rule: EVERYTHING, sessions: [] }
+  const showOrHide = async (thread: Thread, session: Session, view: View) => {
+    const key = `hid:${thread.id}`
+    const visible = shows(thread, view)
 
-    if (before.rule === rule) {
+    if (!visible && !session.time.archived) {
+      await ctx.storage.set(key, true)
+      await ctx.session.update({ sessionID: session.id, archived: true })
+    }
+    if (visible && (await ctx.storage.get(key))) {
+      await ctx.storage.set(key, false)
+      await ctx.session.update({ sessionID: session.id, archived: false })
+    }
+
+    return visible
+  }
+
+  const showAndHideOlder = async (org: Org, view: View, isCurrent: () => boolean) => {
+    const key = `rule:${org.id}`
+    const rule = ruleOf(view)
+
+    if (((await ctx.storage.get(key)) ?? EVERYTHING) === rule) {
       return
     }
-    const hidden = new Set(before.sessions)
 
     for (const { folder, org: owner } of Object.values(await foldersOf())) {
       if (owner !== org.id) {
@@ -353,28 +389,55 @@ export function createMirror(ctx: Context) {
 
       for (const session of data) {
         const source = sourceOf(session)
-        const thread = source?.kind === "thread" ? await org.client.thread(source.id).catch(() => undefined) : undefined
 
-        if (!thread) {
+        if (source?.kind !== "thread") {
           continue
         }
-        const visible = shows(thread, view)
+        const thread = known.get(source.id)?.thread ?? (await org.client.thread(source.id).catch(() => undefined))
 
-        if (!visible && !session.time.archived) {
-          await ctx.session.update({ sessionID: session.id, archived: true })
-          hidden.add(session.id)
+        if (!isCurrent()) {
+          return
         }
-        if (visible && hidden.delete(session.id) && session.time.archived) {
-          await ctx.session.update({ sessionID: session.id, archived: false })
+        if (thread) {
+          await showOrHide(thread, session, view)
         }
       }
     }
 
-    await ctx.storage.set(key, { rule, sessions: [...hidden] } satisfies Hidden)
+    await ctx.storage.set(key, rule)
+  }
+
+  const folderOf = async (org: Org, thread: Thread, { groupBy }: View, synced: Synced | undefined) => {
+    const { title } = fromThread(thread)
+    const project = projects.get(thread.projectId ?? "")
+    const leads = thread.crewCount !== null && (thread.crewCount > 0 || synced?.group === title)
+
+    const captain = thread.captain
+      ? { owner: thread.captain.jamId, name: thread.captain.name }
+      : leads
+        ? { owner: thread.id, name: title }
+        : undefined
+
+    const group: Group =
+      groupBy === "captain" && captain
+        ? captain
+        : thread.projectId && project
+          ? { owner: thread.projectId, name: project.name }
+          : { owner: `none-${org.id}`, name: "No project" }
+
+    return { group, folder: await folderFor(org, group) }
+  }
+
+  const moveTo = async (id: string, synced: Synced, { group, folder }: { group: Group; folder: string }) => {
+    const directory = join(LIBRARY, folder)
+    await mkdir(directory, { recursive: true })
+    await remember(id, { ...synced, group: group.name })
+
+    return directory
   }
 
   const family = async (org: Org, thread: Thread, chosen: Array<Thread>, view: View): Promise<Array<Step>> => {
-    const { open, active, groupBy } = view
+    const { open, active } = view
     const capy = org.client
     const subject = fromThread(thread)
     const sessionID = sessionIDOf(thread.id)
@@ -386,38 +449,16 @@ export function createMirror(ctx: Context) {
     ])
 
     const crew = chosen.filter((other) => other.captain?.jamId === thread.id)
-    const leads = thread.crewCount !== null && (thread.crewCount > 0 || synced?.group === subject.title)
-    const project = projects.get(thread.projectId ?? "")
-
-    const captain = thread.captain
-      ? { owner: thread.captain.jamId, name: thread.captain.name }
-      : leads
-        ? { owner: thread.id, name: subject.title }
-        : undefined
-
-    const group: Group =
-      groupBy === "captain" && captain
-        ? captain
-        : thread.projectId && project
-          ? { owner: thread.projectId, name: project.name }
-          : { owner: `none-${org.id}`, name: "No project" }
-
-    const folder = await folderFor(org, group)
-
-    const step = {
-      id: thread.id,
-      sessionID,
-      activity: subject.activity,
-      working: subject.working,
-      wants: wants(thread, view),
-    }
+    const place = await folderOf(org, thread, view, synced)
+    const { folder, group } = place
+    const step = stepOf(thread, view)
 
     if (session && !sourceOf(session)) {
       return [{ ...step, action: "none" }]
     }
 
     const changed = !session || !synced || synced.activity !== subject.activity || subject.working
-    const elsewhere = Boolean(session) && basename(session!.location.directory) !== folder
+    const elsewhere = isElsewhere(session, folder)
     const all = spawned.delete(thread.id) || changed || elsewhere || wasLive ? await capy.subagents(thread.id) : []
     const picked = pick(all)
     const isLive = picked.some(({ status }) => status === "working" || status === "waiting")
@@ -470,16 +511,21 @@ export function createMirror(ctx: Context) {
       if (busy(thread.id)) {
         return "none"
       }
-      if (!synced || (elsewhere && active !== sessionID)) {
+      if (!synced) {
         return "replace"
+      }
+      if (changed && !open.has(sessionID)) {
+        const children = await ctx.session.list({ parentID: sessionID, limit: 1 })
+
+        if (!children.data.length) {
+          return "replace"
+        }
+      }
+      if (elsewhere && active !== sessionID) {
+        return picked.some(({ id }) => busy(id)) ? "replace" : "move"
       }
       if (!changed) {
         return "none"
-      }
-      const children = await ctx.session.list({ parentID: sessionID, limit: 1 })
-
-      if (!open.has(sessionID) && !children.data.length) {
-        return "replace"
       }
       waiting.set(thread.id, linksOf(thread.id))
       await appendOnce(capy, subject, synced)
@@ -489,7 +535,10 @@ export function createMirror(ctx: Context) {
 
     const action = await decide()
 
-    if (action !== "none") {
+    const reloads = action === "import" || action === "replace"
+    const directory = action === "move" && synced ? await moveTo(thread.id, synced, place) : undefined
+
+    if (reloads) {
       plans.set(thread.id, planned(subject))
     }
 
@@ -498,6 +547,7 @@ export function createMirror(ctx: Context) {
       const childID = sessionIDOf(subagent.id)
       const childStep = {
         id: subagent.id,
+        root: thread.id,
         sessionID: childID,
         activity: child.activity,
         working: child.working,
@@ -509,13 +559,13 @@ export function createMirror(ctx: Context) {
         ctx.session.get({ sessionID: childID }).catch(() => undefined),
       ])
 
-      if (!childSession || action !== "none") {
+      if (!childSession || reloads) {
         plans.set(subagent.id, planned(child, sessionIDOf(parentOf(subagent))))
 
         return { ...childStep, action: "import" }
       }
 
-      if (busy(subagent.id) || !childSynced) {
+      if (directory || busy(subagent.id) || !childSynced) {
         return { ...childStep, action: "none" }
       }
       if (childSynced.activity !== child.activity || child.working) {
@@ -526,10 +576,10 @@ export function createMirror(ctx: Context) {
       return { ...childStep, action: "none" }
     })
 
-    return [{ ...step, action }, ...(await Promise.all(children))]
+    return [{ ...step, action, ...(directory ? { directory } : {}) }, ...(await Promise.all(children))]
   }
 
-  const syncOrg = async (org: Org, view: View) => {
+  const syncOrg = async (org: Org, view: View, isCurrent: () => boolean) => {
     const { listed, chosen } = await org.client.threads(view.limit, (threads) => {
       const captains = new Set(
         threads.filter((thread) => thread.member && thread.crewCount !== null).map(({ id }) => id),
@@ -543,8 +593,9 @@ export function createMirror(ctx: Context) {
 
     for (const thread of listed) {
       titles.set(thread.id, fromThread(thread).title)
+      known.set(thread.id, { org, thread })
     }
-    await Promise.all([catalogOf(org), loadProjects(org, listed), hideAndRestore(org, view)])
+    await Promise.all([catalogOf(org), loadProjects(org, listed), showAndHideOlder(org, view, isCurrent)])
     const families = await Promise.all(chosen.map((thread) => family(org, thread, chosen, view)))
     await organizations.synced(org)
 
@@ -564,9 +615,49 @@ export function createMirror(ctx: Context) {
       return catalog?.items ?? []
     },
 
+    async arrange(view: View) {
+      shared().arranged++
+
+      const arranged = [...known.values()].map(async ({ org, thread }): Promise<Array<Step>> => {
+        const sessionID = sessionIDOf(thread.id)
+
+        const [synced, session] = await Promise.all([
+          syncedOf(thread.id),
+          ctx.session.get({ sessionID }).catch(() => undefined),
+        ])
+
+        if (!session || !synced || !sourceOf(session) || !(await showOrHide(thread, session, view))) {
+          return []
+        }
+        const place = await folderOf(org, thread, view, synced)
+
+        if (!isElsewhere(session, place.folder) || view.active === sessionID || busy(thread.id)) {
+          return []
+        }
+        const { data: children } = await ctx.session.list({ parentID: sessionID, limit: 200 })
+
+        if (children.some((child) => busy(sourceOf(child)?.id ?? ""))) {
+          return []
+        }
+        const directory = await moveTo(thread.id, synced, place)
+
+        return [{ ...stepOf(thread, view), action: "move", directory }]
+      })
+
+      return { steps: (await Promise.all(arranged)).flat() }
+    },
+
+    async icon() {
+      const icon = await readFile(new URL("../assets/capy.png", import.meta.url), "base64")
+
+      return { icon: `data:image/png;base64,${icon}` }
+    },
+
     async sync(view: View) {
+      const { arranged } = shared()
+      const isCurrent = () => shared().arranged === arranged
       const { orgs, problems } = await organizations.list()
-      const results = await Promise.allSettled(orgs.map((org) => syncOrg(org, view)))
+      const results = await Promise.allSettled(orgs.map((org) => syncOrg(org, view, isCurrent)))
       const steps: Array<Step> = []
 
       for (const [index, result] of results.entries()) {
@@ -646,9 +737,8 @@ export function createMirror(ctx: Context) {
         })
       }
       plans.delete(id)
-      const icon = await readFile(new URL("../assets/capy.png", import.meta.url), "base64")
 
-      return { projectID: session.projectID, icon: `data:image/png;base64,${icon}` }
+      return {}
     },
   }
 }

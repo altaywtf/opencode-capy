@@ -24,7 +24,7 @@ export type Message = {
 
 export type Session = {
   id: string
-  time: { archived?: number }
+  time: { updated: number; archived?: number }
   title: string
   parentID?: string
   location: { directory: string }
@@ -177,16 +177,21 @@ export function openDesktop(opencode: OpenCode) {
   let settings = DEFAULTS
   let orgs: Array<Org> = []
   const requests: Array<string> = []
+  let arranged = 0
 
-  const { sync, syncAgain } = createSync({
+  const { sync, settingsChanged } = createSync({
     async call(method, input) {
       const { output } = await opencode.api("POST", `/api/rpc/capy/${method}`, { input })
 
       if (output.error) {
         throw new Error(output.error)
       }
+      if (method === "arrange") {
+        arranged++
+      }
       return output
     },
+    get: (path) => opencode.api("GET", path),
     async request(method, path, body) {
       requests.push(`${method} ${path}`)
       await opencode.api(method, path, body)
@@ -216,6 +221,7 @@ export function openDesktop(opencode: OpenCode) {
 
   return {
     requests,
+    arranged: () => arranged,
     tabs: () => tabs.map((tab) => tab.sessionID),
     view(sessionID: string) {
       tabs = [
@@ -227,7 +233,11 @@ export function openDesktop(opencode: OpenCode) {
       settings = { ...settings, ...changes }
     },
     orgs: () => orgs,
-    syncAgain,
+    change(changes: Partial<Settings>) {
+      settings = { ...settings, ...changes }
+
+      return settingsChanged()
+    },
     closeAll() {
       tabs = []
     },

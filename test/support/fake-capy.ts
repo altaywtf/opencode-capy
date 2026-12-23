@@ -41,6 +41,9 @@ export class FakeCapy {
   readonly projects: Map<string, string>
   models: typeof MODELS = MODELS
   scoped = false
+  stalled = 0
+  readonly refused = new Set<string>()
+  #gate: Promise<void> | undefined
   readonly threads = new Map<string, FakeThread>()
   readonly posts: Array<Post> = []
   #clock = Date.parse("2026-12-23T10:00:00Z")
@@ -50,6 +53,19 @@ export class FakeCapy {
     this.key = key
     this.org = org
     this.projects = new Map(projects.map((name) => [`project_${org}_${name}`, name]))
+  }
+
+  stall() {
+    let open: (() => void) | undefined
+    this.#gate = new Promise((resolve) => {
+      open = resolve
+    })
+
+    return () => {
+      this.#gate = undefined
+      this.stalled = 0
+      open?.()
+    }
   }
 
   #now = () => new Date((this.#clock += 1000)).toISOString()
@@ -231,6 +247,10 @@ export class FakeCapy {
     for await (const chunk of req) {
       raw += chunk
     }
+    if (this.#gate) {
+      this.stalled++
+      await this.#gate
+    }
     const url = new URL(req.url ?? "/", "http://localhost")
     const path = url.pathname.replace("/api/v1", "")
 
@@ -282,6 +302,9 @@ export class FakeCapy {
       return send(200, { items, cursor: null, beforeCursor: null })
     }
 
+    if (action === "message" && this.refused.has(id)) {
+      return send(404, { _tag: "capy/ThreadNotFound", threadId: id })
+    }
     if (action === "message" && kind === "threads") {
       return this.#receive(id, thread, JSON.parse(raw), send)
     }

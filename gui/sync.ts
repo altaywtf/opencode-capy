@@ -1,10 +1,12 @@
 export type Step = {
   id: string
+  root: string
   sessionID: string
   activity: string
   working: boolean
   wants: boolean
-  action: "import" | "replace" | "none"
+  action: "import" | "replace" | "move" | "none"
+  directory?: string
 }
 
 export type Shown = Record<string, { activity: string; working: boolean }>
@@ -25,6 +27,7 @@ export const DEFAULTS: Settings = { groupBy: "project", limit: 20, openTabs: "ac
 
 export type Desktop = {
   call(method: string, input: Record<string, unknown>): Promise<Record<string, unknown>>
+  get(path: string): Promise<Record<string, unknown>>
   request(method: "POST" | "DELETE" | "PATCH", path: string, body?: unknown): Promise<void>
   tabs(): Array<OpenTab>
   openTab(sessionID: string, focus: boolean): void
@@ -33,25 +36,77 @@ export type Desktop = {
   listed(orgs: Array<Org>): void
 }
 
+type Transcript = { info: Record<string, unknown>; messages: Array<unknown> }
+
+const PARALLEL = 4
+
 export function createSync(desktop: Desktop) {
   const branded = new Set<string>()
+  const locks = new Map<string, Promise<void>>()
   const tabOf = (sessionID: string) => desktop.tabs().find((tab) => tab.sessionID === sessionID)
+  let icon: string | undefined
+  let revision = 0
   let running: Promise<Array<Step>> | undefined
+  let queued: Promise<Array<Step>> | undefined
+
+  const view = () => {
+    const tabs = desktop.tabs()
+    const active = tabs.find((tab) => tab.active)?.sessionID
+
+    return { open: tabs.map((tab) => tab.sessionID), ...(active ? { active } : {}), ...desktop.settings() }
+  }
+
+  const get = async <T>(path: string) => ((await desktop.get(path)) as { data: T }).data
+
+  const brand = async (sessionID: string) => {
+    const { projectID } = await get<{ projectID: string }>(`/api/session/${sessionID}`)
+
+    if (branded.has(projectID)) {
+      return
+    }
+    icon ??= ((await desktop.call("icon", {})) as { icon: string }).icon
+    await desktop.request("PATCH", `/api/project/${projectID}`, { icon: { override: icon } })
+    branded.add(projectID)
+  }
+
+  const treeOf = async (sessionID: string): Promise<Array<string>> => {
+    const children = await get<Array<{ id: string }>>(`/api/session?parentID=${sessionID}&limit=200`)
+    const nested = await Promise.all(children.map(({ id }) => treeOf(id)))
+
+    return [sessionID, ...nested.flat()]
+  }
+
+  const move = async (sessionID: string, directory: string) => {
+    const location = { directory }
+    const tree = await treeOf(sessionID)
+
+    const transcripts = await Promise.all(tree.map((id) => get<Transcript>(`/api/experimental/session/${id}/export`)))
+    await desktop.request("DELETE", `/api/session/${sessionID}`)
+
+    for (const { info, messages } of transcripts) {
+      await desktop.request("POST", "/api/experimental/session/import", {
+        info: { ...info, location },
+        messages,
+        location,
+      })
+    }
+  }
 
   const load = async (step: Step) => {
     const tab = tabOf(step.sessionID)
-    const transcript = await desktop.call("transcript", { id: step.id })
 
-    if (step.action === "replace") {
-      await desktop.request("DELETE", `/api/session/${step.sessionID}`)
-    }
-    await desktop.request("POST", "/api/experimental/session/import", transcript)
-    const { projectID, icon } = (await desktop.call("imported", { id: step.id })) as { projectID: string; icon: string }
+    if (step.action === "move" && step.directory) {
+      await move(step.sessionID, step.directory)
+    } else {
+      const transcript = await desktop.call("transcript", { id: step.id })
 
-    if (!branded.has(projectID)) {
-      await desktop.request("PATCH", `/api/project/${projectID}`, { icon: { override: icon } })
-      branded.add(projectID)
+      if (step.action === "replace") {
+        await desktop.request("DELETE", `/api/session/${step.sessionID}`)
+      }
+      await desktop.request("POST", "/api/experimental/session/import", transcript)
+      await desktop.call("imported", { id: step.id })
     }
+    await brand(step.sessionID)
 
     if (tab) {
       desktop.openTab(step.sessionID, tab.active)
@@ -65,35 +120,47 @@ export function createSync(desktop: Desktop) {
     if (step.wants && fresh && !tabOf(step.sessionID)) {
       desktop.openTab(step.sessionID, false)
     }
-    return { [step.id]: { activity: step.activity, working: step.working } }
+    desktop.shown.set({ ...desktop.shown.get(), [step.id]: { activity: step.activity, working: step.working } })
   }
 
-  const sync = async () => {
-    const tabs = desktop.tabs()
-    const active = tabs.find((tab) => tab.active)?.sessionID
-    const open = tabs.map((tab) => tab.sessionID)
-    const input = { open, ...(active ? { active } : {}), ...desktop.settings() }
-    const { steps, problems, orgs } = (await desktop.call("sync", input)) as {
-      steps: Array<Step>
-      problems: Array<string>
-      orgs: Array<Org>
-    }
-    desktop.listed(orgs)
-    const failures = problems.map((problem) => new Error(problem))
-    let shown: Shown = {}
+  const locked = (root: string, run: () => Promise<void>) => {
+    const turn = (locks.get(root) ?? Promise.resolve()).then(run)
+    locks.set(root, turn)
+
+    return turn
+  }
+
+  const carryOut = async (steps: Array<Step>, started: number, failures: Array<Error> = []) => {
+    const families = new Map<string, Array<Step>>()
 
     for (const step of steps) {
-      try {
-        if (step.action !== "none") {
-          await load(step)
-        }
-        shown = { ...shown, ...surface(step) }
-      } catch (cause) {
-        failures.push(cause as Error)
+      families.set(step.root, [...(families.get(step.root) ?? []), step])
+    }
+    const waiting = [...families.entries()]
+
+    const work = async () => {
+      for (let next = waiting.shift(); next; next = waiting.shift()) {
+        const [root, family] = next
+
+        await locked(root, async () => {
+          for (const step of family) {
+            if (revision !== started) {
+              return
+            }
+            try {
+              if (step.action !== "none") {
+                await load(step)
+              }
+              surface(step)
+            } catch (cause) {
+              failures.push(cause as Error)
+            }
+          }
+        })
       }
     }
 
-    desktop.shown.set({ ...desktop.shown.get(), ...shown })
+    await Promise.all(Array.from({ length: PARALLEL }, work))
 
     if (failures[0]) {
       throw failures[0]
@@ -101,19 +168,49 @@ export function createSync(desktop: Desktop) {
     return steps
   }
 
-  const start = () => {
-    const next = (running ?? Promise.resolve())
-      .catch(() => undefined)
-      .then(sync)
-      .finally(() => {
-        if (running === next) {
-          running = undefined
-        }
-      })
-    running = next
+  const sync = async () => {
+    const started = revision
+    const { steps, problems, orgs } = (await desktop.call("sync", view())) as {
+      steps: Array<Step>
+      problems: Array<string>
+      orgs: Array<Org>
+    }
+    desktop.listed(orgs)
 
-    return next
+    return carryOut(
+      steps,
+      started,
+      problems.map((problem) => new Error(problem)),
+    )
   }
 
-  return { sync: () => running ?? start(), syncAgain: start }
+  const start = () =>
+    (running ??= sync().finally(() => {
+      running = undefined
+    }))
+
+  const startAfterCurrent = () =>
+    (queued ??= (running ?? Promise.resolve([]))
+      .catch(() => [])
+      .then(() => {
+        queued = undefined
+
+        return start()
+      }))
+
+  return {
+    sync: start,
+
+    settingsChanged: async () => {
+      revision++
+      const started = revision
+
+      try {
+        const { steps } = (await desktop.call("arrange", view())) as { steps: Array<Step> }
+        await carryOut(steps, started)
+      } finally {
+        await startAfterCurrent()
+      }
+    },
+  }
 }

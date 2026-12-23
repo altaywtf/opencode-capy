@@ -21,6 +21,15 @@ const idOf = (input: unknown) => {
   return id
 }
 
+const viewOf = (input: unknown): View => {
+  const { open, hidden, ...view } = input as Omit<View, "open" | "hidden"> & {
+    open: Array<string>
+    hidden: Array<string>
+  }
+
+  return { ...view, open: new Set(open), hidden: new Set(hidden) }
+}
+
 export default Plugin.define({
   id: "capy",
   async setup(ctx) {
@@ -65,6 +74,25 @@ export default Plugin.define({
       })
     }
 
+    const failedIn = async (sessionID: string) => {
+      const failed = new Set<string>()
+      let asked: Array<string> = []
+
+      for (const message of await ctx.session.context({ sessionID })) {
+        if (message.type === "user") {
+          asked.push(message.id)
+        }
+        if (message.type === "assistant" || message.type === "idle") {
+          if (message.error) {
+            asked.forEach((id) => failed.add(id))
+          }
+          asked = []
+        }
+      }
+
+      return failed
+    }
+
     const language = (modelId: string) =>
       runtimeModel<Turn>({
         provider: PROVIDER,
@@ -105,19 +133,19 @@ export default Plugin.define({
         const unsent = event.messages.slice(lastReply + 1).filter((message) => message.role === "user")
         const follow = unsent.map((message) => capyOf(message.metadata).follow).find(Boolean)
 
-        const messages = unsent.flatMap((message): Array<Outgoing> => {
-          const { clientKey } = capyOf(message.metadata)
+        const typed = unsent.filter((message) => capyOf(message.metadata).clientKey)
+        const failed = typed.length ? await failedIn(event.sessionID) : new Set<string>()
+        const fresh = typed.filter((message) => !failed.has(capyOf(message.metadata).clientKey ?? ""))
+        const sending = fresh.length || follow ? fresh : typed.slice(-1)
 
-          if (!clientKey) {
-            return []
-          }
-          if (message.content.some((part) => part.type !== "text")) {
-            throw new Error("Attachments don't reach Capy yet. Send text only.")
-          }
-          return [
-            { clientKey, text: message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n") },
-          ]
-        })
+        if (sending.some((message) => message.content.some((part) => part.type !== "text"))) {
+          throw new Error("Attachments don't reach Capy yet. Send text only.")
+        }
+
+        const messages = sending.map((message): Outgoing => ({
+          clientKey: capyOf(message.metadata).clientKey ?? "",
+          text: message.content.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
+        }))
 
         if (!messages.length && !follow && source.kind === "subagent") {
           throw new Error("Capy subagents are read-only. Write to the main thread instead.")
@@ -150,13 +178,10 @@ export default Plugin.define({
     const loaded = new Map<string, Synced>()
     await ctx.rpc.register(CapyRpc, {
       sync: reported(async (input) => {
-        const { open, hidden, ...view } = input as Omit<View, "open" | "hidden"> & {
-          open: Array<string>
-          hidden: Array<string>
-        }
-
-        return mirror.sync({ ...view, open: new Set(open), hidden: new Set(hidden) })
+        return mirror.sync(viewOf(input))
       }),
+      arrange: reported(async (input) => mirror.arrange(viewOf(input))),
+      icon: reported(async () => mirror.icon()),
       transcript: reported(async (input) => {
         const id = idOf(input)
         const { transcript, synced } = await mirror.transcript(id)

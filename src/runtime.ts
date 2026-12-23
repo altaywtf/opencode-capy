@@ -1,4 +1,4 @@
-import type { LanguageModelV3, LanguageModelV3StreamPart } from "@ai-sdk/provider"
+import { APICallError, type LanguageModelV3, type LanguageModelV3StreamPart } from "@ai-sdk/provider"
 
 export type RuntimeEvent =
   | { type: "tool-start"; id: string; name: string; input: Record<string, string> }
@@ -31,7 +31,7 @@ export function runtimeModel<Turn>(input: {
       if (!turn) {
         throw new Error(`${input.provider} only runs session turns`)
       }
-      return { stream: toStream(toParts(input.run(turn, options.abortSignal))) }
+      return { stream: toStream(withStatus(toParts(input.run(turn, options.abortSignal)))) }
     },
   }
 }
@@ -77,6 +77,24 @@ async function* toParts(events: AsyncIterable<RuntimeEvent>): AsyncGenerator<Lan
     yield { type: "text-end", id }
   }
   yield { type: "finish", usage: NO_USAGE, finishReason: { unified: "stop", raw: "stop" } }
+}
+
+async function* withStatus(
+  parts: AsyncGenerator<LanguageModelV3StreamPart>,
+): AsyncGenerator<LanguageModelV3StreamPart> {
+  try {
+    yield* parts
+  } catch (cause) {
+    if (!(cause instanceof Error && "status" in cause && typeof cause.status === "number" && cause.status >= 400)) {
+      throw cause
+    }
+    const { message, status } = cause
+    const responseBody = JSON.stringify({ message })
+    yield {
+      type: "error",
+      error: new APICallError({ message, url: "", requestBodyValues: {}, statusCode: status, responseBody, cause }),
+    }
+  }
 }
 
 const toStream = (parts: AsyncGenerator<LanguageModelV3StreamPart>) =>

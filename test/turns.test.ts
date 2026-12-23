@@ -6,6 +6,8 @@ import { CAPTAIN, CREW, LOGS, PLAIN, startWorld, type World } from "./support/wo
 
 const said = (text: string) => `reply: You said: ${text}. CI is green.`
 
+const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
 describe("turns", () => {
   let world: World
   before(async () => {
@@ -134,10 +136,10 @@ describe("turns", () => {
     world.desktop.closeAll()
     world.desktop.view(CAPTAIN)
     world.desktop.set({ groupBy: "captain" })
-    assert.deepEqual((await world.desktop.sync()).sort(), ["CREW replace", "PRS replace"])
+    assert.deepEqual((await world.desktop.sync()).sort(), ["CREW move", "PRS move"])
     assert.equal(await group(CAPTAIN), "Frontend")
     world.desktop.closeAll()
-    assert.deepEqual((await world.desktop.sync())[0], "CAPTAIN replace")
+    assert.deepEqual((await world.desktop.sync())[0], "CAPTAIN move")
     assert.deepEqual(await Promise.all([CAPTAIN, CREW, LOGS, PLAIN].map(group)), [
       "PUTDEMO",
       "PUTDEMO",
@@ -152,6 +154,56 @@ describe("turns", () => {
     assert.deepEqual(await world.desktop.sync(), [])
   })
 
+  it("regroups while a subagent works, without losing its reply", async () => {
+    const deploy = "ses_jam_01DEPLOY"
+    const groups = () => Promise.all([CAPTAIN, deploy].map(world.opencode.group))
+    world.capy.say("jam_01CAPTAIN", "deploy", { spawn: "jam_01DEPLOY" }).finish()
+    await world.desktop.sync()
+    await settle(CAPTAIN, said("deploy"))
+    const run = world.capy.run("jam_01DEPLOY", "deploying")
+    await world.desktop.sync()
+    await eventually("the stream", async () => world.capy.get("jam_01DEPLOY").listeners.size > 0)
+    run.step(4)
+    await world.desktop.change({ groupBy: "captain" })
+    assert.deepEqual(await groups(), ["PUTDEMO", "PUTDEMO"])
+    run.finish()
+    await settle(deploy, said("deploying"))
+    await world.desktop.change({ groupBy: "project" })
+    assert.deepEqual(await groups(), ["Frontend", "Frontend"])
+    assert.equal((await world.lines(deploy)).filter((line) => line === said("deploying")).length, 1)
+  })
+
+  it("reports a refused message at once, without retrying", async () => {
+    const before = world.capy.posts.length
+    world.capy.refused.add("jam_01PLAIN")
+    await world.opencode.prompt(PLAIN, "refused")
+    assert.match((await world.lastError(PLAIN)) ?? "", /Your message was not sent.*404 capy\/ThreadNotFound/)
+    await world.opencode.idle(PLAIN)
+    world.capy.refused.clear()
+    await world.opencode.prompt(PLAIN, "accepted")
+    await settle(PLAIN, said("accepted"))
+    assert.deepEqual(
+      world.capy.posts.slice(before).map(({ text }) => text),
+      ["accepted"],
+    )
+  })
+
+  it("refuses an attachment without blocking the next message", async () => {
+    const before = world.capy.posts.length
+    await world.opencode.api("POST", `/api/session/${PLAIN}/prompt`, {
+      text: "with a file",
+      files: [{ uri: `data:image/png;base64,${PIXEL}`, name: "pixel.png" }],
+    })
+    await world.opencode.idle(PLAIN)
+    assert.match((await world.lastError(PLAIN)) ?? "", /Attachments don't reach Capy/)
+    await world.opencode.prompt(PLAIN, "text only")
+    await settle(PLAIN, said("text only"))
+    assert.deepEqual(
+      world.capy.posts.slice(before).map(({ text }) => text),
+      ["text only"],
+    )
+  })
+
   it("never posts from subagents, forks or other sessions", async () => {
     const before = world.capy.posts.length
     await world.opencode.prompt(LOGS, "hello subagent")
@@ -162,7 +214,7 @@ describe("turns", () => {
     assert.equal(world.capy.posts.length, before)
     assert.deepEqual(
       world.capy.posts.map(({ text }) => text),
-      ["first", "second", "spawn jam_01MINE"],
+      ["first", "second", "spawn jam_01MINE", "accepted", "text only"],
     )
   })
 })

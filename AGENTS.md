@@ -6,7 +6,8 @@ An OpenCode plugin that mirrors Capy threads as native sessions. [README](README
 
 - [`gui/`](gui) runs in the desktop app. [`sync.ts`](gui/sync.ts) asks the server half what changed, imports sessions and
   opens tabs. Server plugins can't import sessions, so this loop has to live here.
-- [`src/mirror.ts`](src/mirror.ts) decides what each thread needs: import, replace, append or nothing.
+- [`src/mirror.ts`](src/mirror.ts) decides what each thread needs: import, replace, move, append or nothing.
+  `arrange` applies a settings change from what the last sync learned, without asking Capy.
 - [`src/orgs.ts`](src/orgs.ts) turns each connected key into an organization with its own client.
 - [`src/provider.ts`](src/provider.ts) runs one turn: it sends to Capy, or follows what happened there.
 - [`src/runtime.ts`](src/runtime.ts) adapts any agent runtime to an OpenCode model. It knows nothing about Capy.
@@ -19,13 +20,16 @@ An OpenCode plugin that mirrors Capy threads as native sessions. [README](README
 - Restore only the sessions the settings archived. Leave the ones a person archived alone.
 - Deleting a session deletes its children. Replace a session only when it has none or they get imported again.
 - Never move, replace or reload the session on screen.
+- A settings change never waits for Capy, and an older sync never undoes it.
+- A message that failed stays failed. The next message must not send it again.
 - A session belongs to a Capy thread only if its id is `ses_<capy id>`. Forks copy the metadata.
 
 ## Relies on OpenCode internals
 
 Check these first when an OpenCode update breaks something. Pin `@opencode/cli` and `@opencode/plugin` to the app's version.
 
-- `POST /api/experimental/session/import` and the experimental GUI plugin API.
+- `POST /api/experimental/session/import`, its `export` counterpart and the experimental GUI plugin API.
+- An `APICallError` with a status code. Without one, OpenCode retries every failed send about ten times.
 - The `codemodeAgent` metadata, which stops finished subagents from waking their parent.
 - Provider `sourceConnection` hides models unless that connection is the active one, so it stays unset. Setting it would
   break every organization but one.

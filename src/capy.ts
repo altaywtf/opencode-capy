@@ -172,6 +172,11 @@ export function createClient(input: { key: string; name: string; baseURL: string
         method: "POST",
         body: JSON.stringify({ ...message, delivery: "steer" }),
         signal,
+      }).catch((cause: unknown) => {
+        if (cause instanceof CapyError && cause.status < 500) {
+          cause.message = `Your message was not sent. ${cause.message}`
+        }
+        throw cause
       }),
 
     async *followRun(source: Source, after: string | undefined, signal?: AbortSignal): AsyncGenerator<Frame> {

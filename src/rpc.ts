@@ -9,26 +9,27 @@ const idInput = {
 
 const anyObject = { type: "object" } as const
 
+const view = {
+  type: "object",
+  properties: {
+    open: { type: "array", items: { type: "string" } },
+    active: { type: "string" },
+    groupBy: { type: "string", enum: ["project", "captain"] },
+    limit: { type: "integer", minimum: 1, maximum: 100 },
+    openTabs: { type: "string", enum: ["activity", "needs-me", "never"] },
+    crew: { type: "boolean" },
+    hidden: { type: "array", items: { type: "string" } },
+  },
+  required: ["open", "groupBy", "limit", "openTabs", "crew", "hidden"],
+  additionalProperties: false,
+} as const
+
 export const CapyRpc = Rpc.define({
   id: "capy",
   methods: {
-    sync: {
-      input: {
-        type: "object",
-        properties: {
-          open: { type: "array", items: { type: "string" } },
-          active: { type: "string" },
-          groupBy: { type: "string", enum: ["project", "captain"] },
-          limit: { type: "integer", minimum: 1, maximum: 100 },
-          openTabs: { type: "string", enum: ["activity", "needs-me", "never"] },
-          crew: { type: "boolean" },
-          hidden: { type: "array", items: { type: "string" } },
-        },
-        required: ["open", "groupBy", "limit", "openTabs", "crew", "hidden"],
-        additionalProperties: false,
-      },
-      output: anyObject,
-    },
+    sync: { input: view, output: anyObject },
+    arrange: { input: view, output: anyObject },
+    icon: { input: { type: "object", additionalProperties: false }, output: anyObject },
     transcript: { input: idInput, output: anyObject },
     imported: { input: idInput, output: anyObject },
   },
