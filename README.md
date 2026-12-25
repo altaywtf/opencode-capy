@@ -1,4 +1,14 @@
-# opencode-capy
+<p align="center">
+  <img src="assets/banner.png" width="100%" alt="" />
+</p>
+
+<h1 align="center">opencode-capy</h1>
+
+<p align="center">
+  Capy threads as native sessions in the OpenCode desktop app.
+  <br />
+  <a href="#install"><b>Install</b></a> · <a href="#settings">Settings</a> · <a href="#limits">Limits</a>
+</p>
 
 Work with [Capy](https://capy.ai) threads inside the [OpenCode](https://opencode.ai) desktop app. Each thread is a
 normal OpenCode session, and Capy does the work.
