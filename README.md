@@ -73,3 +73,5 @@ Both live checks need a `CAPY_API_KEY` environment variable. `test:live` never w
 `CAPY_PROJECT`, a project's name, and can cost credits. It writes only to the threads it starts.
 
 See [AGENTS.md](AGENTS.md) for how the pieces fit and what must not break.
+
+[MIT](LICENSE)
