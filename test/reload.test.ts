@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { after, before, describe, it } from "node:test"
+import { afterAll, beforeAll, describe, it } from "vite-plus/test"
 import { FakeCapy, serveCapy } from "./support/fake-capy.ts"
 import { eventually, openDesktop, startOpenCode, type OpenCode } from "./support/opencode.ts"
 import { PLAIN, seed } from "./support/world.ts"
@@ -11,14 +11,14 @@ describe("updating the plugin while OpenCode runs", () => {
   let service: Awaited<ReturnType<typeof serveCapy>>
   let opencode: OpenCode
 
-  before(async () => {
+  beforeAll(async () => {
     seed(capy)
     service = await serveCapy(capy)
     opencode = await startOpenCode(service.url, { editable: true })
     await opencode.connect(capy.key)
     await openDesktop(opencode).sync()
   })
-  after(async () => {
+  afterAll(async () => {
     await opencode?.stop()
     await service?.stop()
   })

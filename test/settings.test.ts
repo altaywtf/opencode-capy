@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
-import { after, before, beforeEach, describe, it } from "node:test"
 import { setImmediate as tick } from "node:timers/promises"
+import { afterAll, beforeAll, beforeEach, describe, it } from "vite-plus/test"
 import { DEFAULTS } from "../gui/sync.ts"
 import { eventually } from "./support/opencode.ts"
 import { CAPTAIN, CREW, LOGS, PLAIN, startWorld, type World } from "./support/world.ts"
@@ -12,7 +12,7 @@ const MINE = "ses_jam_01MINE"
 describe("settings", () => {
   let world: World
 
-  before(async () => {
+  beforeAll(async () => {
     world = await startWorld()
 
     for (const id of ["jam_01NOTES", "jam_01MINE"]) {
@@ -24,7 +24,7 @@ describe("settings", () => {
   beforeEach(() => {
     world.desktop.set(DEFAULTS)
   })
-  after(() => world?.stop())
+  afterAll(() => world?.stop())
 
   const archived = async (...ids: Array<string>) =>
     Promise.all(ids.map(async (id) => Boolean((await world.opencode.session(id)).time.archived)))

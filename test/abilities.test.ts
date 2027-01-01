@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { after, before, describe, it } from "node:test"
+import { afterAll, beforeAll, describe, it } from "vite-plus/test"
 import { parseAbilities, smallModel } from "../src/abilities.ts"
 import { nameSkills } from "../src/tools.ts"
 import { eventually } from "./support/opencode.ts"
@@ -12,12 +12,12 @@ const ANSWER = JSON.stringify({
 
 describe("what Capy threads can use", () => {
   let world: World
-  before(async () => {
+  beforeAll(async () => {
     world = await startWorld()
     await world.desktop.sync()
     world.desktop.view(PLAIN)
   })
-  after(() => world?.stop())
+  afterAll(() => world?.stop())
 
   const project = "project_Demo_Frontend"
 

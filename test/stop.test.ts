@@ -1,16 +1,16 @@
 import assert from "node:assert/strict"
-import { after, afterEach, before, describe, it } from "node:test"
+import { afterAll, afterEach, beforeAll, describe, it } from "vite-plus/test"
 import { eventually } from "./support/opencode.ts"
 import { CAPTAIN, PLAIN, startWorld, type World } from "./support/world.ts"
 
 describe("Stop", () => {
   let world: World
-  before(async () => {
+  beforeAll(async () => {
     world = await startWorld()
     await world.desktop.sync()
     world.desktop.view(PLAIN)
   })
-  after(() => world?.stop())
+  afterAll(() => world?.stop())
   afterEach(() => {
     world.capy.held = false
   })

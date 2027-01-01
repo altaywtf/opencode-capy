@@ -1,5 +1,5 @@
-import uinaf, { env, ignorePatterns, options } from "@uinaf/oxlint-config"
-import { defineConfig } from "oxlint"
+import uinaf, { env, ignorePatterns, options } from "@uinaf/oxlint-config/vite-plus"
+import { defineConfig } from "vite-plus"
 
 const NOT_ADOPTED = [
   "anti-slop/no-runtime-typeof",
@@ -26,16 +26,17 @@ const NOT_ADOPTED = [
 ]
 
 export default defineConfig({
-  extends: [uinaf],
-  env,
-  ignorePatterns,
-  options,
-  rules: {
-    ...Object.fromEntries(NOT_ADOPTED.map((rule) => [rule, "off"])),
-    "no-console": "off",
-    "typescript/no-floating-promises": [
-      "error",
-      { allowForKnownSafeCalls: [{ from: "package", package: "node:test", name: ["describe", "it"] }] },
-    ],
+  fmt: { semi: false, printWidth: 120, ignorePatterns: ["pnpm-lock.yaml"] },
+  lint: {
+    extends: [uinaf],
+    env,
+    ignorePatterns,
+    options: { ...options, typeCheck: true },
+    rules: {
+      ...Object.fromEntries(NOT_ADOPTED.map((rule) => [rule, "off"])),
+      "no-console": "off",
+    },
   },
+  staged: { "*": "vp check --fix" },
+  test: { dir: "test", include: ["*.test.ts"], testTimeout: 60_000, hookTimeout: 60_000 },
 })

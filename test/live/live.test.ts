@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { after, before, describe, it } from "node:test"
+import { afterAll, beforeAll, describe, it } from "vite-plus/test"
 import { openDesktop, startOpenCode, type OpenCode } from "../support/opencode.ts"
 import { gateCapy } from "../support/gated-capy.ts"
 
@@ -15,23 +15,23 @@ describe("real Capy, read-only", () => {
   let desktop: ReturnType<typeof openDesktop>
   let ids: Array<string> = []
 
-  before(async () => {
+  beforeAll(async () => {
     capy = await gateCapy("https://api.capy.ai")
     opencode = await startOpenCode(`${capy.url}/api/v1`)
     await opencode.connect(key)
     desktop = openDesktop(opencode)
   })
-  after(async () => {
+  afterAll(async () => {
     await opencode?.stop()
     await capy?.stop()
   })
 
-  it("imports every thread it lists", async (t) => {
+  it("imports every thread it lists", async () => {
     const actions = await desktop.sync()
     assert.ok(actions.length > 0)
     assert.ok(actions.every((action) => action.endsWith(" import")))
     ids = actions.map((action) => `ses_jam_01${action.split(" ")[0]}`)
-    t.diagnostic(`${ids.length} sessions`)
+    console.log(`${ids.length} sessions`)
   })
 
   it("fills every session with messages and a Capy model", async () => {
@@ -41,7 +41,7 @@ describe("real Capy, read-only", () => {
     }
   })
 
-  it("links only to sessions that exist", async (t) => {
+  it("links only to sessions that exist", async () => {
     let links = 0
 
     for (const id of ids) {
@@ -50,7 +50,7 @@ describe("real Capy, read-only", () => {
         links++
       }
     }
-    t.diagnostic(`${links} links`)
+    console.log(`${links} links`)
   })
 
   it("makes every subagent reachable from its parent", async () => {

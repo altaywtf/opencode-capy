@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { after, before, describe, it } from "node:test"
+import { afterAll, beforeAll, describe, it } from "vite-plus/test"
 import { eventually } from "./support/opencode.ts"
 import { PLAIN, startWorld, type World } from "./support/world.ts"
 
@@ -10,7 +10,7 @@ const CAPY_FOLDER = "data/opencode-capy/Frontend"
 describe("skills and MCP servers of this computer", () => {
   let world: World
 
-  before(async () => {
+  beforeAll(async () => {
     world = await startWorld()
     await world.desktop.sync()
 
@@ -24,7 +24,7 @@ describe("skills and MCP servers of this computer", () => {
     await world.opencode.restart()
     await world.desktop.sync()
   })
-  after(() => world?.stop())
+  afterAll(() => world?.stop())
 
   const listed = async (kind: "skill" | "mcp" | "plugin", folder: string) => {
     const directory = encodeURIComponent(`${world.opencode.home}/${folder}`)
