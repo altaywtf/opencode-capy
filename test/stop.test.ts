@@ -73,6 +73,7 @@ describe("Stop", () => {
     ["message with a file", [{ uri: "data:text/plain;base64,aGk=", name: "hi.txt" }]],
   ] as const) {
     it(`never sends a ${what} stopped on its way out`, async () => {
+      await world.opencode.idle(PLAIN)
       const posts = world.capy.posts.length
       const release = world.capy.stall()
       await world.opencode.api("POST", `/api/session/${PLAIN}/prompt`, { text: `stopped ${what}`, files })
