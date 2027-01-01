@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { test } from "node:test"
+import { it } from "node:test"
 
-test("gui plugin version matches package.json", () => {
+it("gui plugin version matches package.json", () => {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }
   const manifest = readFileSync(new URL("../gui/plugin.toml", import.meta.url), "utf8")
   assert.equal(manifest.match(/^version = "([^"]+)"$/m)?.[1], pkg.version)
