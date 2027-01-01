@@ -24,7 +24,8 @@ normal OpenCode session, and Capy does the work.
 
 ## Install
 
-You need the OpenCode desktop app 2.6.7 and a Capy API key from **Settings → API** in Capy.
+You need the OpenCode desktop app at the version pinned in [package.json](package.json) and a Capy API key from
+**Settings → API** in Capy.
 
 ```sh
 pnpm install --frozen-lockfile
