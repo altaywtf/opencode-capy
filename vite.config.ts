@@ -31,7 +31,7 @@ export default defineConfig({
     extends: [uinaf],
     env,
     ignorePatterns,
-    options: { ...options, typeCheck: true },
+    options: { ...options, denyWarnings: true, typeCheck: true },
     rules: {
       ...Object.fromEntries(NOT_ADOPTED.map((rule) => [rule, "off"])),
       "no-console": "off",
