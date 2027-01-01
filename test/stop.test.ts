@@ -76,8 +76,9 @@ describe("Stop", () => {
       const posts = world.capy.posts.length
       const release = world.capy.stall()
       await world.opencode.api("POST", `/api/session/${PLAIN}/prompt`, { text: `stopped ${what}`, files })
-      await eventually("the turn to reach Capy", async () => world.capy.stalled > 0)
+      await eventually("the turn to reach Capy", async () => world.capy.stalled === 1)
       await stop(PLAIN)
+      await eventually("the stop to reach Capy", async () => world.capy.stalled === 2)
       release()
       await world.opencode.idle(PLAIN)
       await world.opencode.prompt(PLAIN, `after the ${what}`)
@@ -120,7 +121,7 @@ describe("Stop", () => {
     const interrupts = world.capy.interrupted.length
     world.capy.held = true
     await world.opencode.prompt(PLAIN, "the wrong task")
-    await working("jam_01PLAIN")
+    await eventually("the session to follow", async () => world.capy.get("jam_01PLAIN").listeners.size > 0)
     const release = world.capy.stall()
     await stop(PLAIN)
     await eventually("the stop to reach Capy", async () => world.capy.stalled > 0)
