@@ -1,15 +1,15 @@
 import assert from "node:assert/strict"
-import { after, before, describe, it } from "node:test"
+import { afterAll, beforeAll, describe, it } from "vite-plus/test"
 import { OPUS } from "./support/fake-capy.ts"
 import { eventually } from "./support/opencode.ts"
 import { CAPTAIN, CREW, LOGS, PLAIN, startWorld, type World } from "./support/world.ts"
 
 describe("importing threads", () => {
   let world: World
-  before(async () => {
+  beforeAll(async () => {
     world = await startWorld()
   })
-  after(() => world?.stop())
+  afterAll(() => world?.stop())
 
   it("imports my threads, my captains' crew and their subagents once", async () => {
     assert.deepEqual(await world.desktop.sync(), [

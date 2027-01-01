@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { after, before, describe, it } from "node:test"
+import { afterAll, beforeAll, describe, it } from "vite-plus/test"
 import { eventually } from "./support/opencode.ts"
 import { CAPTAIN, PLAIN, startWorld, type World } from "./support/world.ts"
 
@@ -7,12 +7,12 @@ type Form = { id: string; metadata: { kind: string }; fields: Array<{ key: strin
 
 describe("when Capy needs me", () => {
   let world: World
-  before(async () => {
+  beforeAll(async () => {
     world = await startWorld()
     await world.desktop.sync()
     world.desktop.view(PLAIN)
   })
-  after(() => world?.stop())
+  afterAll(() => world?.stop())
 
   const forms = async (id: string): Promise<Array<Form>> =>
     (await world.opencode.api("GET", `/api/session/${id}/form`)).data

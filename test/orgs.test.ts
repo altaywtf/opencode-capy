@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { after, before, describe, it } from "node:test"
+import { afterAll, beforeAll, describe, it } from "vite-plus/test"
 import { FakeCapy } from "./support/fake-capy.ts"
 import { eventually } from "./support/opencode.ts"
 import { CAPTAIN, PLAIN, startWorld, type World } from "./support/world.ts"
@@ -11,7 +11,7 @@ describe("several organizations", () => {
   const scoped = new FakeCapy("capy_scoped", "Secret", ["Backend"])
   let world: World
 
-  before(async () => {
+  beforeAll(async () => {
     acme.models = {
       items: [{ id: "acme/only", name: "Acme only", reasoningModes: [] }],
       default: { modelId: "acme/only" },
@@ -25,7 +25,7 @@ describe("several organizations", () => {
     world = await startWorld(acme, scoped)
     await world.desktop.sync()
   })
-  after(() => world?.stop())
+  afterAll(() => world?.stop())
 
   const disconnect = async (label: string) => {
     const { data } = (await world.opencode.api("GET", "/api/credential")) as {

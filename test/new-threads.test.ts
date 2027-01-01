@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { after, before, describe, it } from "node:test"
+import { afterAll, beforeAll, describe, it } from "vite-plus/test"
 import { eventually } from "./support/opencode.ts"
 import { CAPTAIN, startWorld, type World } from "./support/world.ts"
 
@@ -8,11 +8,11 @@ const FRONTEND = "project_Demo_Frontend"
 describe("new threads", () => {
   let world: World
 
-  before(async () => {
+  beforeAll(async () => {
     world = await startWorld()
     await world.desktop.sync()
   })
-  after(() => world?.stop())
+  afterAll(() => world?.stop())
 
   const open = async (near = CAPTAIN) => {
     const { api, session } = world.opencode

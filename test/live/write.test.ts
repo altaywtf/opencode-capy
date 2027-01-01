@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { writeFileSync } from "node:fs"
-import { after, before, describe, it } from "node:test"
+import { afterAll, beforeAll, describe, it } from "vite-plus/test"
 import { gateCapy } from "../support/gated-capy.ts"
 import { eventually, openDesktop, startOpenCode, type OpenCode } from "../support/opencode.ts"
 
@@ -23,7 +23,7 @@ describe("real Capy, in private threads that get archived", () => {
   let directory = ""
   let session = ""
 
-  before(async () => {
+  beforeAll(async () => {
     capy = await gateCapy("https://api.capy.ai", { mayCreate: true })
     opencode = await startOpenCode(`${capy.url}/api/v1`)
     await opencode.connect(key)
@@ -38,7 +38,7 @@ describe("real Capy, in private threads that get archived", () => {
     assert.ok(project, `No project named ${projectName}`)
     directory = `${opencode.home}/data/opencode-capy/${projectName}`
   })
-  after(async () => {
+  afterAll(async () => {
     await opencode?.stop()
     await capy?.stop()
   })
@@ -57,7 +57,7 @@ describe("real Capy, in private threads that get archived", () => {
     return (await replies()).slice(before).join("\n")
   }
 
-  it("lists what the project can use", async (t) => {
+  it("lists what the project can use", async () => {
     let done = false
 
     while (!done) {
@@ -71,7 +71,7 @@ describe("real Capy, in private threads that get archived", () => {
       .flatMap(({ projects }) => projects)
       .find(({ id }) => id === project)
     assert.ok(found?.skills && found.servers?.length)
-    t.diagnostic(`${found.skills} skills; MCP servers: ${found.servers.join(", ")}`)
+    console.log(`${found.skills} skills; MCP servers: ${found.servers.join(", ")}`)
   })
 
   it("starts a thread, shows Capy's question and answers it", async () => {
@@ -127,7 +127,7 @@ describe("real Capy, in private threads that get archived", () => {
     assert.ok(reply.includes(skill.id), reply)
   })
 
-  it("stops a running turn and answers a correction sent right after it", async (t) => {
+  it("stops a running turn and answers a correction sent right after it", async () => {
     const id = capy.own().at(-1)
     await opencode.api("POST", `/api/session/${session}/prompt`, {
       text: "Count from 1 to 2000 in words, one per line, as plain text.",
@@ -148,7 +148,7 @@ describe("real Capy, in private threads that get archived", () => {
 
     const stopped = Date.now()
     assert.match(await ask("Never mind. Answer with only the word: pear"), /pear/i)
-    t.diagnostic(`answered ${Math.round((Date.now() - stopped) / 1000)}s after the stop`)
+    console.log(`answered ${Math.round((Date.now() - stopped) / 1000)}s after the stop`)
     await desktop.sync()
     await opencode.idle(session)
 
@@ -158,8 +158,8 @@ describe("real Capy, in private threads that get archived", () => {
     assert.ok(!(await replies()).join("\n").includes("two thousand"))
   })
 
-  it("wrote only to its own threads", (t) => {
+  it("wrote only to its own threads", () => {
     assert.deepEqual(capy.blocked, [])
-    t.diagnostic(`${capy.own().length} threads, ${capy.writes.length} writes`)
+    console.log(`${capy.own().length} threads, ${capy.writes.length} writes`)
   })
 })

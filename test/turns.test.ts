@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { after, before, describe, it } from "node:test"
+import { afterAll, beforeAll, describe, it } from "vite-plus/test"
 import { OPUS, TERRA } from "./support/fake-capy.ts"
 import { eventually, openDesktop } from "./support/opencode.ts"
 import { CAPTAIN, CREW, LOGS, PLAIN, startWorld, type World } from "./support/world.ts"
@@ -8,12 +8,12 @@ const said = (text: string) => `reply: You said: ${text}. CI is green.`
 
 describe("turns", () => {
   let world: World
-  before(async () => {
+  beforeAll(async () => {
     world = await startWorld()
     await world.desktop.sync()
     world.desktop.view(CAPTAIN)
   })
-  after(() => world?.stop())
+  afterAll(() => world?.stop())
 
   const settle = async (id: string, line: string) => {
     await eventually(line, async () => (await world.lines(id)).includes(line))

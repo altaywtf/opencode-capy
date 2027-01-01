@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { mkdirSync, writeFileSync } from "node:fs"
-import { after, before, describe, it } from "node:test"
+import { afterAll, beforeAll, describe, it } from "vite-plus/test"
 import { eventually } from "./support/opencode.ts"
 import { PLAIN, startWorld, type World } from "./support/world.ts"
 
@@ -8,12 +8,12 @@ const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QD
 
 describe("attachments", () => {
   let world: World
-  before(async () => {
+  beforeAll(async () => {
     world = await startWorld()
     await world.desktop.sync()
     world.desktop.view(PLAIN)
   })
-  after(() => world?.stop())
+  afterAll(() => world?.stop())
 
   const attach = (id: string, text: string, files: Array<{ uri: string; name: string }>) =>
     world.opencode.api("POST", `/api/session/${id}/prompt`, { text, files })

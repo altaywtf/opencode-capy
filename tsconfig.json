@@ -10,5 +10,5 @@
     "types": ["node"],
     "erasableSyntaxOnly": true
   },
-  "include": ["src", "test", "scripts", "gui/sync.ts", "oxlint.config.ts"]
+  "include": ["src", "test", "scripts", "gui/sync.ts", "vite.config.ts"]
 }
