@@ -1,25 +1,20 @@
 <p align="center">
-  <img src="assets/banner.png" width="100%" alt="" />
+  <img src="assets/banner.webp" width="100%" alt="" />
 </p>
 
 <h1 align="center">opencode-capy</h1>
 
 <p align="center">
-  Capy threads as native sessions in the OpenCode desktop app.
+  Follow and reply to <a href="https://capy.ai">Capy</a> threads in <a href="https://opencode.ai">OpenCode</a> desktop.
   <br />
   <a href="#install"><b>Install</b></a> · <a href="#settings">Settings</a> · <a href="#limits">Limits</a>
 </p>
 
-[Capy](https://capy.ai) does the work. Each thread appears as a normal [OpenCode](https://opencode.ai) session.
+Each Capy thread appears as an OpenCode session. Open an existing thread or start a session
+in a Capy project. Your first message in a new session creates the thread.
 
-- By default, threads you join, your captains' crew and recent or active subagents appear under their Capy project.
-- Start a new session in a Capy project and your first message starts a Capy thread there.
-- Messages you send go to the Capy thread. What others write there shows up in the session.
-- Pick a model and effort available to your organization for the next message, and attach files.
-- When Capy asks you something, OpenCode shows the question. Your answer goes to the thread.
-- Stop ends the run in Capy, also when somebody else started it. A message Capy hasn't picked up yet is cancelled.
-- Type `@` to pick one of the project's Capy skills, after you check the project once in Settings.
-- By default, a thread opens in a background tab when it's unread, needs you or is working.
+**Stop** ends the run in Capy even if someone else started it. It cancels any message Capy
+hasn’t picked up yet.
 
 ## Install
 
@@ -36,6 +31,15 @@ check **Settings → Plugins**. Choose **Enable** when prompted, including after
 
 Run `/connect`, choose **Capy** and paste the key. OpenCode waits 30 seconds between syncs. To sync now, run
 **Capy: Sync threads** from the command palette.
+
+## Work in a thread
+
+By default, each project shows threads you’ve joined, your captains’ crew and recent or active
+subagents. Unread threads, active runs and threads that need you open in background tabs.
+
+- Replies and answers to Capy’s questions go to the thread. Other people’s replies appear in the session.
+- Choose a model and effort your organization offers. You can attach files after the first message.
+- To pick a project skill with `@`, first run **Check** in [Settings](#settings). This can cost credits.
 
 ## Organizations
 
