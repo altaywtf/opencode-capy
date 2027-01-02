@@ -1,20 +1,14 @@
 # AGENTS.md
 
-An OpenCode plugin that mirrors Capy threads as native sessions. [README](README.md) covers setup and commands.
-
 ## How it fits
 
-- [`gui/`](gui) runs in the desktop app. [`sync.ts`](gui/sync.ts) asks the server half what changed, imports sessions and
-  opens tabs. Server plugins can't import sessions, so this loop has to live here.
-- [`src/mirror.ts`](src/mirror.ts) decides what each thread needs: import, replace, move, append or nothing.
-  `arrange` applies a settings change from what the last sync learned, without asking Capy.
-- [`src/orgs.ts`](src/orgs.ts) turns each connected key into an organization with its own client.
-- [`src/provider.ts`](src/provider.ts) runs one turn: it sends to Capy, or follows what happened there. It also stops a
-  turn.
-- [`src/asks.ts`](src/asks.ts) shows a question from Capy as an OpenCode question and sends the answer as a prompt.
-- [`src/abilities.ts`](src/abilities.ts) asks Capy which skills and MCP servers a project has.
-  [`src/tools.ts`](src/tools.ts) offers those skills in Capy folders and hides this computer's own.
-- [`src/runtime.ts`](src/runtime.ts) adapts any agent runtime to an OpenCode model. It knows nothing about Capy.
+- Keep imports and tabs in [desktop sync](gui/sync.ts). Server plugins can't import sessions.
+- [The mirror](src/mirror.ts) chooses import, replace, move, append or no change. `arrange` uses the last sync
+  to apply settings locally. Use [one client per organization ID](src/orgs.ts).
+- [The provider](src/provider.ts) sends, follows and stops turns. Keep [the model adapter](src/runtime.ts) independent
+  of Capy. [Question replies](src/asks.ts) go through the prompt path.
+- [Check](src/abilities.ts) discovers project skills and MCP servers. [Tool registration](src/tools.ts) offers Capy
+  skills and hides local skills and MCP servers in Capy folders.
 
 ## Must not break
 
@@ -22,7 +16,7 @@ An OpenCode plugin that mirrors Capy threads as native sessions. [README](README
   come from a thread's own session or a new session in a Capy folder. Forks, subagents, synced messages, retries, reloads
   and shutdowns never write.
 - Send only the text a person typed and the files they attached. A picked skill goes as `$name`, never as its contents.
-- A check runs in a private thread that never appears in OpenCode and gets archived, also when it fails.
+- Keep Check threads private and out of OpenCode. Always attempt archival, even on failure. Log archival errors.
 - A question a person answered or dismissed stays closed until Capy asks again.
 - A first message starts one thread, however often it's retried. `requestId` is the message's id.
 - A message goes only to the organization its thread came from. If that key is gone, fail; never try another one.
@@ -57,13 +51,13 @@ Check these first when an OpenCode update breaks something. Pin `@opencode/cli` 
 | Change                         | Check                                                                     |
 | ------------------------------ | ------------------------------------------------------------------------- |
 | Anything                       | `pnpm verify`. For a new guarantee, break the code and see the test fail. |
-| Rows, groups, tabs or settings | `pnpm look`, then open the picture                                        |
+| Rows, groups, tabs or settings | `pnpm look picture.png`, then open the picture                            |
 | Capy requests or responses     | `pnpm test:live`, and `pnpm test:live:write` for a changed write          |
 
-Both live checks run behind [`gated-capy.ts`](test/support/gated-capy.ts), which blocks every write except to threads the
-check itself started. Those are private and get archived. They act as the key's owner and can cost credits, so ask before
-the first run on a key.
+Ask before the first [live check](README.md#contributing) on each key. Tests act as its owner and writes can cost
+credits. Keep [the gate](test/support/gated-capy.ts): GET only for reads; the write test may also upload files,
+create private threads and modify only its own threads. Archive them on cleanup.
 
 ## Delivery
 
-Push to `main`. `pnpm install:app` installs the committed version into the running app.
+Push to `main`. [Install](README.md#install) separately with `pnpm install:app`.
