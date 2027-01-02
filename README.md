@@ -10,31 +10,31 @@
   <a href="#install"><b>Install</b></a> · <a href="#settings">Settings</a> · <a href="#limits">Limits</a>
 </p>
 
-Work with [Capy](https://capy.ai) threads inside the [OpenCode](https://opencode.ai) desktop app. Each thread is a
-normal OpenCode session, and Capy does the work.
+[Capy](https://capy.ai) does the work. Each thread appears as a normal [OpenCode](https://opencode.ai) session.
 
-- Threads you're in, your captains' crew and their subagents appear under their Capy project.
+- By default, threads you join, your captains' crew and recent or active subagents appear under their Capy project.
 - Start a new session in a Capy project and your first message starts a Capy thread there.
 - Messages you send go to the Capy thread. What others write there shows up in the session.
-- You can pick any Capy model and effort for the next message, and attach files.
+- Pick a model and effort available to your organization for the next message, and attach files.
 - When Capy asks you something, OpenCode shows the question. Your answer goes to the thread.
 - Stop ends the run in Capy, also when somebody else started it. A message Capy hasn't picked up yet is cancelled.
 - Type `@` to pick one of the project's Capy skills, after you check the project once in Settings.
-- A thread opens as a background tab when it's unread, needs you or is working.
+- By default, a thread opens in a background tab when it's unread, needs you or is working.
 
 ## Install
 
-You need the OpenCode desktop app at the version pinned in [package.json](package.json) and a Capy API key from
-**Settings → API** in Capy.
+Run the OpenCode desktop version pinned in [package.json](package.json). Get a Capy key from **Settings → API**.
+From a clean Git checkout, wait for active Capy sessions to finish, then run:
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm install:app
 ```
 
-OpenCode asks to enable the plugin, and asks again after an update that changes its desktop code. Choose **Enable**.
+`install:app` replaces the local plugin with the committed files at `HEAD`. If it fails to load, restart OpenCode and
+check **Settings → Plugins**. Choose **Enable** when prompted, including after updates that change desktop code.
 
-Then run `/connect`, choose **Capy** and paste the key. Threads appear within 30 seconds. To sync now, run
+Run `/connect`, choose **Capy** and paste the key. OpenCode waits 30 seconds between syncs. To sync now, run
 **Capy: Sync threads** from the command palette.
 
 ## Organizations
@@ -51,11 +51,12 @@ Open **Settings → Capy** to choose:
 - how many recent threads to sync from each organization
 - which threads open a tab by themselves
 - whether to show crew threads you haven't joined
-- which projects to show. Turning one off archives its threads in OpenCode, and turning it on brings them back.
+- which projects to show. Hiding a project archives its threads in OpenCode. Showing it restores those threads
+  but leaves manually archived sessions alone.
 
-The page also shows the credits each organization has left. **Check** finds the skills and MCP servers a project's threads
-can use. Capy's API doesn't list them, so it asks an agent in a private thread and archives that thread. This takes a
-minute or two and can cost a few credits, so it runs only when you press it.
+Settings shows each organization's remaining balance when available. Capy's API doesn't list project skills or MCP servers, so **Check** asks
+an agent in a private thread and tries to archive it even on failure. It runs only when pressed, usually takes a minute
+or two and can cost a few credits.
 
 ## Limits
 
@@ -80,8 +81,10 @@ pnpm test:live                   # read-only checks against real Capy
 pnpm test:live:write             # a real conversation in private threads, archived afterwards
 ```
 
-Both live checks need a `CAPY_API_KEY` environment variable. `test:live` never writes to Capy. `test:live:write` also needs
-`CAPY_PROJECT`, a project's name, and can cost credits. It writes only to the threads it starts.
+Set `CAPY_API_KEY` in the environment. Both live checks act as its owner. Ask before the first run on each key.
+`test:live` only reads.
+`test:live:write` also needs `CAPY_PROJECT` (project name). It can cost credits, uploads a test file and writes
+only to private threads it creates. Cleanup requests interruption and archival.
 
 See [AGENTS.md](AGENTS.md) for how the pieces fit and what must not break.
 
