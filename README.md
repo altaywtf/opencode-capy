@@ -54,7 +54,7 @@ Open **Settings → Capy** to choose:
 - which projects to show. Hiding a project archives its threads in OpenCode. Showing it restores those threads
   but leaves manually archived sessions alone.
 
-Settings shows each balance when available. Capy's API doesn't list project skills or MCP servers, so **Check** asks
+Settings shows each organization's remaining balance when available. Capy's API doesn't list project skills or MCP servers, so **Check** asks
 an agent in a private thread and tries to archive it even on failure. It runs only when pressed, usually takes a minute
 or two and can cost a few credits.
 
